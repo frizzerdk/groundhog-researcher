@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased — the search layer
+
+The foundation for search-algorithm work: one seam that owns "what runs
+next", one cached view to decide from, one instrument to measure with.
+
+- `Search` / `Plan` (`base/search.py`): `SimpleOptimizer` now asks its
+  search for a plan each iteration (queue items still win) — the strategy
+  by registered name or instance, a call-time config, and optionally the
+  prior attempt id, which the optimizer honors by pinning
+  `toolkit.get_prior` for that call (`utils.selection.pinned_prior`).
+  `None` ends the run. `search=` on the optimizer and
+  `search_factory=` on `BenchConfig` install a policy; `strategies=`
+  doubles as the registry plans resolve against (bare instances accepted).
+- `RotationSearch` (`searches/`): the historical weighted rotation, cursor
+  persistence included, is now the default `Search` — no behavior change.
+- `Population` / `toolkit.population()` (`utils/population.py`): the run
+  read once into `Node` records (score, family, children, failed-child
+  counts, depth, signature, cost, strategy) with trunks, families,
+  leaders, trajectory and `since_improvement` derived in memory. Rebuilt
+  only when `AttemptHistory.fingerprint()` changes (git: one ref scan).
+  `select_prior` decides from it — identical picks (golden-tested), one
+  read of the store per change instead of per decision.
+- Synthetic landscape (`bench/landscape.py`): a seedable multimodal task
+  with families-as-basins, a shared tricks subspace, saturation, fixed
+  per-genome noise and a known optimum, plus `LandscapeImprove` /
+  `LandscapeFresh` / `LandscapeCross` producers running the full attempt
+  loop through the standard finish — deterministic search experiments at
+  hundreds of seeds per minute, no LLM. `landscape_bench(...)` wraps it
+  as a `BenchConfig`.
+- Docs: `docs/search.md`; `docs/benchmarking.md` gains the landscape and
+  search-comparison sections.
+
 ## 0.3.0 (2026-07-02) — toolkit-first refactor + interactive attempt sessions
 
 **Interactive attempt sessions:** a Claude Code session (or a charter-bound

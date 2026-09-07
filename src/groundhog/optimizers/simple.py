@@ -1,20 +1,36 @@
 """Simple optimizer: weighted strategy rotation, potential-based prior selection."""
 
 import copy
-import json
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from itertools import cycle
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
 from groundhog.base.attempt_history import Workspace
+from groundhog.base.search import Plan, Search
 from groundhog.base.strategy import Strategy
 from groundhog.base.optimizer import Optimizer
 from groundhog.base.toolkit import Toolkit
+from groundhog.searches.rotation import RotationSearch
 from groundhog.tools.log import StrategyLog
 from groundhog.tools.queue import read_next as read_queue
-from groundhog.utils.selection import SelectionPolicy, scorer_for
+from groundhog.utils.selection import SelectionPolicy, pinned_prior, scorer_for
+
+
+@dataclass(frozen=True)
+class _Dispatch:
+    """One resolved iteration: what runs, how, and on what.
+
+    ``queue_label``/``provenance`` are set only for queue-served items
+    (AgentStrategy stamps them into the attempt log and metadata);
+    ``prior`` is the attempt id a Search plan pinned, or None.
+    """
+    strategy: Strategy
+    config: Optional[dict] = None
+    queue_label: str = ""
+    provenance: Optional[dict] = None
+    prior: Optional[str] = None
 
 
 class _LockedWorkspace(Workspace):
@@ -145,6 +161,16 @@ class SimpleOptimizer(Optimizer):
     that define a rotation schedule. The schedule cycles — e.g. 14 Improve +
     5 CrossPollinate + 1 Fresh = 20 per cycle.
 
+    "What next?" is a ``Search`` (``base/search.py``). The loop is: queue
+    item if one is waiting, else ``search.next(toolkit)`` → a Plan naming
+    the strategy, a config, and optionally the prior to build on; the
+    optimizer resolves the strategy, pins ``toolkit.get_prior`` to the
+    planned prior for that call, runs it, accounts the result, repeats.
+    The default search is ``RotationSearch`` over the schedule — exactly
+    the historical weighted rotation. Pass ``search=`` for any other
+    policy; the strategies it names must be registered (``strategies`` /
+    ``extras``).
+
     Prior selection is the toolkit's standing capability (``toolkit.get_prior``
     reading ``toolkit.selection``). The optimizer tunes it by REPLACING the
     SelectionPolicy data — never by rewriting the function.
@@ -199,8 +225,14 @@ class SimpleOptimizer(Optimizer):
                  exclude_non_promotable: Optional[bool] = None,
                  direction_bonus: Optional[float] = None,
                  skip_non_promotable: Optional[bool] = None,
-                 concurrency: int = 1):
+                 concurrency: int = 1,
+                 search: Optional[Search] = None):
         """Configure the optimizer around a finished toolkit.
+
+        ``search`` replaces the default rotation policy. ``strategies`` then
+        serves as the registry the search's plans resolve against (bare
+        strategy instances are accepted alongside ``(strategy, repeats)``
+        tuples), and the schedule weights are ignored.
 
         ``concurrency`` (EXPERIMENTAL): number of strategy calls to run at
         once. 1 (default) is the exact serial path; N > 1 fans out to a
@@ -250,13 +282,16 @@ class SimpleOptimizer(Optimizer):
         # Build rotation schedule from strategies or single strategy
         if strategies:
             self._schedule = []
-            for strat, repeats in strategies:
+            for item in strategies:
+                strat, repeats = item if isinstance(item, tuple) else (item, 1)
                 self._schedule.extend([strat] * repeats)
         elif strategy:
             self._schedule = [strategy]
-        else:
+        elif search is None:
             from groundhog.strategies.improve import Improve
             self._schedule = [Improve()]
+        else:
+            self._schedule = []
 
         # Strategy registry: queue items resolve here. Rotation strategies
         # populate first; extras fill any remaining slots without overwriting.
@@ -267,6 +302,7 @@ class SimpleOptimizer(Optimizer):
             self._register_strategy(s, allow_overwrite=False)
 
         self._print_lock = threading.Lock()
+        self.search = search if search is not None else RotationSearch(self._schedule)
 
         if self.concurrency > 1:
             from groundhog.strategies.agent import AgentStrategy
@@ -326,12 +362,19 @@ class SimpleOptimizer(Optimizer):
         stage_names = [s.name for s in stages]
         existing = len(self.history.list())
 
-        # Summarize strategy rotation
-        strat_counts = {}
-        for s in self._schedule:
-            name = s.__class__.__name__
-            strat_counts[name] = strat_counts.get(name, 0) + 1
-        rotation = " + ".join(f"{count}x{name}" for name, count in strat_counts.items())
+        # Summarize the search: the rotation's weights, or the policy's name
+        # plus the strategies its plans can resolve.
+        if isinstance(self.search, RotationSearch):
+            strat_counts = {}
+            for s in self._schedule:
+                name = s.__class__.__name__
+                strat_counts[name] = strat_counts.get(name, 0) + 1
+            rotation = " + ".join(f"{count}x{name}" for name, count in strat_counts.items())
+        else:
+            registered = sorted({s.__class__.__name__ for s in self._strategy_registry.values()})
+            rotation = f"search={self.search.__class__.__name__}"
+            if registered:
+                rotation += f" over {', '.join(registered)}"
 
         print(f"{self.task.name} | {rotation} | {' ->'.join(stage_names)} | {existing} existing")
 
@@ -593,75 +636,91 @@ class SimpleOptimizer(Optimizer):
         best_str = f"Best: {best_score:.4f}" if best_score is not None else "No successful attempts"
         print(f"{best_str}  Total cost: ${total_cost:.4f}")
 
-    ROTATION_STATE_FILENAME = "rotation_state.json"
+    ROTATION_STATE_FILENAME = RotationSearch.STATE_FILENAME
 
-    def _next_dispatch(self, rotation):
-        """Pick the next (strategy, config, queue_label, queue_provenance)
-        — queue overrides rotation. Provenance is None for rotation."""
-        queue_item = read_queue(self.path)
-        if queue_item:
-            strategy_name = queue_item.get("strategy", "")
-            strategy = self._strategy_registry.get(strategy_name)
-            if strategy:
-                source = queue_item.get("source", "?")
-                queue_label = f"{strategy_name} from {source}"
-                with self._print_lock:
-                    self.toolkit.log.info(f"[queue] {queue_label}")
-                provenance = {"label": queue_label, "source": source,
-                              "strategy": strategy_name}
-                return strategy, queue_item.get("config"), queue_label, provenance
+    def _next_dispatch(self) -> Optional[_Dispatch]:
+        """The next iteration: a waiting queue item wins, else the search
+        plans one. ``None`` when the search ends the run. Queue-served
+        iterations never consult the search, so a rotation cursor does
+        not advance for them."""
+        queued = self._queued_dispatch()
+        if queued is not None:
+            return queued
+        plan = self.search.next(self.toolkit)
+        if plan is None:
+            return None
+        strategy = self._resolve_plan_strategy(plan)
+        if plan.reason:
             with self._print_lock:
-                self.toolkit.log.info(
-                    f"[queue] unknown strategy: {strategy_name}, skipping")
-        return self._next_rotation(rotation), None, "", None
+                self.toolkit.log.info(f"[search] {plan.reason}")
+        return _Dispatch(strategy, plan.config, prior=plan.prior)
 
-    def _next_rotation(self, rotation):
-        """Advance the rotation with the schedule position PERSISTED in the
-        run dir (``rotation_state.json``, beside queue.json), so chunked
-        ``groundhog run`` invocations continue the rotation instead of
-        restarting it at slot 0 every time (a real run produced 52/54
-        Improve because the cursor reset per invocation).
+    def _queued_dispatch(self) -> Optional[_Dispatch]:
+        queue_item = read_queue(self.path)
+        if not queue_item:
+            return None
+        strategy_name = queue_item.get("strategy", "")
+        strategy = self._strategy_registry.get(strategy_name)
+        if strategy:
+            source = queue_item.get("source", "?")
+            queue_label = f"{strategy_name} from {source}"
+            with self._print_lock:
+                self.toolkit.log.info(f"[queue] {queue_label}")
+            provenance = {"label": queue_label, "source": source,
+                          "strategy": strategy_name}
+            return _Dispatch(strategy, queue_item.get("config"), queue_label, provenance)
+        with self._print_lock:
+            self.toolkit.log.info(
+                f"[queue] unknown strategy: {strategy_name}, skipping")
+        return None
 
-        Semantics: the position is stored modulo the schedule length —
-        deleting the file (or changing the schedule) restarts the rotation
-        at the schedule start, nothing else. Read-advance-write holds the
-        cross-process file lock (utils.fileio.locked) and the write is
-        atomic, matching the shared-state lock discipline. Queue-served
-        iterations never advance the cursor. A one-slot schedule has no
-        rotation to continue and a toolkit without a run path has nowhere
-        to persist — both fall back to the in-memory cycle."""
-        if len(self._schedule) < 2 or getattr(self.toolkit, "path", None) is None:
-            return next(rotation)
-        from groundhog.utils.fileio import atomic_write_text, locked
-        state_path = self.path / self.ROTATION_STATE_FILENAME
-        with locked(state_path):
-            try:
-                pos = int(json.loads(
-                    state_path.read_text(encoding="utf-8"))["position"])
-            except (OSError, ValueError, KeyError, TypeError):
-                pos = 0
-            strategy = self._schedule[pos % len(self._schedule)]
-            atomic_write_text(state_path, json.dumps(
-                {"position": (pos + 1) % len(self._schedule)}))
+    def _resolve_plan_strategy(self, plan: Plan) -> Strategy:
+        """A plan names a registered strategy or carries the instance. An
+        unresolvable name is a configuration error of the search, not an
+        attempt failure — it raises rather than burning iterations."""
+        if not isinstance(plan.strategy, str):
+            return plan.strategy
+        strategy = self._strategy_registry.get(plan.strategy)
+        if strategy is None:
+            known = ", ".join(sorted(self._strategy_registry)) or "(none)"
+            raise ValueError(
+                f"{self.search.__class__.__name__} planned unknown strategy "
+                f"{plan.strategy!r}; registered: {known}. Register it via "
+                f"strategies= or extras=.")
         return strategy
 
-    def _run_serial(self, n, scorer, best_score, total_cost):
-        rotation = cycle(self._schedule)
+    def _resolve_prior(self, prior_id: Optional[str]):
+        """The attempt a plan pinned, or None. An unknown id is loud: the
+        search decided on a fact the store does not hold."""
+        if prior_id is None:
+            return None
+        attempt = self.history.get(prior_id)
+        if attempt is None:
+            raise ValueError(
+                f"{self.search.__class__.__name__} planned unknown prior "
+                f"{prior_id!r}")
+        return attempt
 
+    def _run_serial(self, n, scorer, best_score, total_cost):
         for _ in range(n):
-            strategy, config, queue_label, provenance = self._next_dispatch(rotation)
+            dispatch = self._next_dispatch()
+            if dispatch is None:
+                print(f"  [{self.search.__class__.__name__}] no next plan, ending run")
+                break
+            strategy, config = dispatch.strategy, dispatch.config
             # Stash the queue label so AgentStrategy can pass it to
             # attempt_log.attempt_start. Empty string when not from queue.
-            self.toolkit._current_queue_label = queue_label
-            self.toolkit._current_queue_item = provenance
+            self.toolkit._current_queue_label = dispatch.queue_label
+            self.toolkit._current_queue_item = dispatch.provenance
 
             count_before = len(self.history.list())
             out = {}
             try:
-                if config is not None:
-                    out = strategy(self.toolkit, config=config) or {}
-                else:
-                    out = strategy(self.toolkit) or {}
+                with pinned_prior(self.toolkit, self._resolve_prior(dispatch.prior)):
+                    if config is not None:
+                        out = strategy(self.toolkit, config=config) or {}
+                    else:
+                        out = strategy(self.toolkit) or {}
             except KeyboardInterrupt:
                 self.toolkit.log.end()
                 print("\n  Interrupted by user")
@@ -721,18 +780,20 @@ class SimpleOptimizer(Optimizer):
         lock = threading.RLock()
         print_lock = self._print_lock
         self.toolkit._ws_lock = lock
-        rotation = cycle(self._schedule)
         seen = {a.id for a in self.history.list()}
 
-        def run_one(strategy, config, queue_label, provenance):
-            view = self._worker_view(lock, print_lock, queue_label, provenance)
+        def run_one(dispatch):
+            strategy, config = dispatch.strategy, dispatch.config
+            view = self._worker_view(lock, print_lock, dispatch.queue_label,
+                                     dispatch.provenance)
             # Shallow-copy per dispatch: strategies stash per-call state on self.
             strat = copy.copy(strategy)
             try:
-                if config is not None:
-                    out = strat(view, config=config) or {}
-                else:
-                    out = strat(view) or {}
+                with pinned_prior(view, self._resolve_prior(dispatch.prior)):
+                    if config is not None:
+                        out = strat(view, config=config) or {}
+                    else:
+                        out = strat(view) or {}
                 if out.get("skipped"):
                     view.log.info(
                         f"[{strategy.__class__.__name__}] skipped: {out['skipped']}")
@@ -781,23 +842,34 @@ class SimpleOptimizer(Optimizer):
             try:
                 # First iteration serial: an empty history gets its root
                 # attempt before workers fan out and all pick priors at once.
+                ended = False
                 if n > 0:
-                    strategy, config, queue_label, provenance = self._next_dispatch(rotation)
-                    dispatched = 1
-                    try:
-                        out = run_one(strategy, config, queue_label, provenance)
-                        account_attemptless(out, strategy.__class__.__name__)
-                    except Exception as e:
-                        print(f"\n  [{strategy.__class__.__name__}] ERROR: {e}")
-                    account()
+                    dispatch = self._next_dispatch()
+                    if dispatch is None:
+                        ended = True
+                    else:
+                        dispatched = 1
+                        name = dispatch.strategy.__class__.__name__
+                        try:
+                            out = run_one(dispatch)
+                            account_attemptless(out, name)
+                        except Exception as e:
+                            print(f"\n  [{name}] ERROR: {e}")
+                        account()
 
-                while dispatched < n or pending:
-                    while dispatched < n and len(pending) < self.concurrency:
-                        strategy, config, queue_label, provenance = self._next_dispatch(rotation)
-                        future = pool.submit(run_one, strategy, config,
-                                             queue_label, provenance)
-                        pending[future] = strategy.__class__.__name__
+                # ``ended`` only stops dispatching; in-flight workers still
+                # finish and are accounted before the loop exits.
+                while (dispatched < n and not ended) or pending:
+                    while dispatched < n and not ended and len(pending) < self.concurrency:
+                        dispatch = self._next_dispatch()
+                        if dispatch is None:
+                            ended = True
+                            break
+                        future = pool.submit(run_one, dispatch)
+                        pending[future] = dispatch.strategy.__class__.__name__
                         dispatched += 1
+                    if not pending:
+                        break
                     done, _ = wait(pending, return_when=FIRST_COMPLETED)
                     for future in done:
                         strategy_name = pending.pop(future)
@@ -816,6 +888,8 @@ class SimpleOptimizer(Optimizer):
                     print("\n  Interrupted by user (waiting for running attempts)")
         if interrupted:
             account()
+        if ended:
+            print(f"  [{self.search.__class__.__name__}] no next plan, ending run")
         return best_score, total_cost
 
     def _worker_view(self, lock, print_lock, queue_label, provenance=None):

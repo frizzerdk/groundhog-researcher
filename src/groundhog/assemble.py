@@ -94,6 +94,12 @@ def assemble_toolkit(
     # never by rewriting get_prior.
     tk.rng = random.Random(seed)
     tk.selection = selection or SelectionPolicy()
+
+    # The population view: the run read once into plain records, rebuilt
+    # only when the committed set changes. Searches and the default prior
+    # selector decide from it instead of re-reading the store per choice.
+    from groundhog.utils.population import PopulationView
+    tk.population = PopulationView(tk)
     tk.get_prior = default_prior_selector
 
     # The attempt pointer: a stable handle at "the attempt in flight".

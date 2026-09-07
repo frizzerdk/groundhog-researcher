@@ -188,6 +188,33 @@ optimizer = SimpleOptimizer(
 )
 ```
 
+## Search policies
+
+"What runs next" is a `Search` (`base/search.py`): each iteration it returns a
+`Plan` — the strategy, a config, and optionally the prior attempt to build on —
+and the optimizer runs it. The default is the weighted rotation above. Write
+your own against the population view, and measure it offline on the synthetic
+landscape with no API spend:
+
+```python
+from groundhog import Plan, Search
+
+class ImproveOrFresh(Search):
+    def next(self, toolkit):
+        population = toolkit.population()          # the run, read once, cached
+        best = population.best
+        if best is None or population.since_improvement >= 3:
+            return Plan("fresh_approach", reason="stalled")
+        return Plan("improve", prior=best.id)
+
+optimizer = SimpleOptimizer(build_toolkit(), strategies=[Improve(), FreshApproach()],
+                            search=ImproveOrFresh())
+```
+
+```bash
+groundhog bench compare rotation.py improve_or_fresh.py --seeds 20   # see docs/search.md
+```
+
 ## Backend tiers
 
 `auto_registry()` discovers what's available and assigns 5 tiers (max, high, default, budget, cheap). Or configure manually:
@@ -264,13 +291,15 @@ class MyStrategy(Strategy):
 base/           # interfaces only -- Task, Strategy, Optimizer, AttemptHistory, etc.
 strategies/     # Improve, FreshApproach, CrossPollinate, Analyse + agent variants
 optimizers/     # SimpleOptimizer
+searches/       # RotationSearch (default) -- Search policies deciding what runs next
 histories/      # FolderAttemptHistory, GitAttemptHistory
 backends/       # Gemini, Anthropic, OpenAI-compatible, Claude Code CLI, + more
 agents/         # agent backends -- Claude Code, Gemini CLI, Copilot, Codex, OpenCode
 learnings/      # MarkdownLearnings
 acceptance/     # DefaultAcceptance
+bench/          # offline benchmarking + the synthetic landscape for search research
 tools/          # attempt_logger, attempt_log (console), cost_estimate, queue
-utils/          # codegen, subprocess_runner, selection, gates, finalize
+utils/          # codegen, subprocess_runner, selection, population, gates, finalize
 templates/      # task scaffolding templates (used by groundhog init)
 skills/         # packaged Claude Code session skills (groundhog skills install)
 ```

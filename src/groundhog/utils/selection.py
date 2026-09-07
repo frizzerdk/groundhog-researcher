@@ -5,15 +5,21 @@ Vault: Strategy — Selection.md, Selection_PotentialScore.md
 Selects which attempt to build from next. High-scoring trunks get picked more,
 but short/unexplored trunks get an exploration bonus. Long, well-explored
 trunks get deprioritized.
+
+Every fact the formula needs (trunks, scores, family sizes, the
+non-promotable flag) comes from a ``Population`` — the cached read-side
+view — so a decision costs one dict walk, not a re-read of the run.
 """
 
 import math
 import random as rand_module
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Callable, List, Optional
 
 from groundhog.base.attempt_history import Attempt, AttemptHistory
 from groundhog.base.types import StageResult
+from groundhog.utils.population import Population
 
 
 @dataclass(frozen=True)
@@ -45,10 +51,39 @@ def scorer_for(task, through: Optional[str] = None) -> Callable[[StageResult], f
 
 def default_prior_selector(toolkit) -> Optional[Attempt]:
     """Default ``toolkit.get_prior``: potential-weighted selection driven by
-    ``toolkit.selection`` (a SelectionPolicy). Installed by assemble_toolkit."""
+    ``toolkit.selection`` (a SelectionPolicy). Installed by assemble_toolkit.
+    Reads the cached ``toolkit.population()`` when the bench has one."""
     policy = getattr(toolkit, "selection", None) or SelectionPolicy()
     scorer = scorer_for(toolkit.task, getattr(toolkit, "through", None))
-    return select_prior(toolkit.history, scorer, toolkit.rng, **policy.kwargs())
+    view = getattr(toolkit, "population", None)
+    population = view() if callable(view) else None
+    return select_prior(toolkit.history, scorer, toolkit.rng,
+                        population=population, **policy.kwargs())
+
+
+@contextmanager
+def pinned_prior(toolkit, prior: Optional[Attempt]):
+    """Make ``toolkit.get_prior`` answer ``prior`` for the duration of the block.
+
+    How a Search plan's ``prior`` reaches a strategy without the strategy
+    knowing: strategies keep asking ``toolkit.get_prior`` and get the
+    planned attempt. ``object.__setattr__`` skips Toolkit's override print
+    — a scoped swap restored on exit, not a configuration change. A
+    ``prior`` of ``None`` pins nothing.
+    """
+    if prior is None:
+        yield
+        return
+    had = hasattr(toolkit, "get_prior")
+    original = getattr(toolkit, "get_prior", None)
+    object.__setattr__(toolkit, "get_prior", lambda tk: prior)
+    try:
+        yield
+    finally:
+        if had:
+            object.__setattr__(toolkit, "get_prior", original)
+        else:
+            delattr(toolkit, "get_prior")
 
 
 def select_prior(
@@ -62,6 +97,7 @@ def select_prior(
     exclude_non_promotable: bool = True,
     direction_bonus: Optional[float] = None,
     skip_non_promotable: Optional[bool] = None,
+    population: Optional[Population] = None,
 ) -> Optional[Attempt]:
     """Select a prior using potential-weighted random across trunk leaders.
 
@@ -85,6 +121,8 @@ def select_prior(
             solutions flagged by Phase 5).
         direction_bonus: compatibility alias for ``direction_weight``.
         skip_non_promotable: compatibility alias for ``exclude_non_promotable``.
+        population: a prebuilt view of ``history`` under ``scorer`` (the
+            toolkit's cache); built fresh when omitted.
 
     Formula:
         potential = score_norm
@@ -96,7 +134,9 @@ def select_prior(
     if skip_non_promotable is not None:
         exclude_non_promotable = skip_non_promotable
 
-    trunks = history.derive_trunks(scorer)
+    if population is None:
+        population = Population.build(history, scorer)
+    trunks = population.trunks()
     if not trunks:
         return None
 
@@ -109,36 +149,34 @@ def select_prior(
     for trunk in trunks:
         candidate = None
         candidate_score = -1.0
-        for a in trunk:
-            if _score(a, scorer) <= 0:
+        for node in trunk:
+            s = node.score if node.score is not None else -1.0
+            if s <= 0:
                 continue
-            if exclude_non_promotable and _is_non_promotable(a):
+            if exclude_non_promotable and node.non_promotable:
                 continue
-            s = _score(a, scorer)
             if s > candidate_score:
-                candidate = a
+                candidate = node
                 candidate_score = s
         if candidate is not None:
             leaders.append((candidate, len(trunk)))
     if not leaders:
         return None
 
-    global_best = max(_score(a, scorer) for a, _ in leaders)
-    family_sizes = _family_sizes(history)
+    global_best = max(node.score for node, _ in leaders)
+    family_sizes = population.family_sizes()
 
     potentials = []
-    for attempt, trunk_len in leaders:
-        score = _score(attempt, scorer)
-        score_component = max(score / global_best, 0.01) if global_best > 0 else 0.01
+    for node, trunk_len in leaders:
+        score_component = max(node.score / global_best, 0.01) if global_best > 0 else 0.01
         unexplored_trunk = math.exp(-0.1 * (trunk_len - 1))
 
         # Direction-family bonus. Sentinel ("no direction") is skipped so
         # legacy attempts don't get rewarded for being un-classified.
-        family_key = _attempt_family_key(attempt)
-        if family_key is None:
+        if node.family is None:
             unexplored_family = 0.0
         else:
-            family_size = family_sizes.get(family_key, 1)
+            family_size = family_sizes.get(node.family, 1)
             unexplored_family = math.exp(-direction_decay * (family_size - 1))
 
         potential = (
@@ -148,43 +186,8 @@ def select_prior(
         )
         potentials.append(max(potential ** 2, 0.001))
 
-    selected = rng.choices([a for a, _ in leaders], weights=potentials, k=1)[0]
-    return selected
-
-
-def _attempt_family_key(attempt: Attempt) -> Optional[str]:
-    """Normalized core_direction.md text, or None for the sentinel family."""
-    from groundhog.utils.direction import (
-        read_direction_from_attempt,
-        normalize_direction,
-    )
-    text = read_direction_from_attempt(attempt)
-    return normalize_direction(text) if text else None
-
-
-def _family_sizes(history: AttemptHistory) -> dict:
-    """Map family-key -> number of attempts in that family.
-
-    The sentinel (``None``) family is included for completeness but
-    callers typically skip it from bonus calculation.
-    """
-    if not hasattr(history, "derive_families"):
-        return {}
-    sizes = {}
-    for members in history.derive_families():
-        if not members:
-            continue
-        key = _attempt_family_key(members[0])
-        sizes[key] = len(members)
-    return sizes
-
-
-def _is_non_promotable(attempt: Attempt) -> bool:
-    """Read the ``non_promotable`` flag from the attempt's metadata."""
-    try:
-        return bool(attempt.metadata.get("non_promotable", False))
-    except Exception:
-        return False
+    selected = rng.choices([node for node, _ in leaders], weights=potentials, k=1)[0]
+    return population.attempt(selected.id)
 
 
 def get_trunk_leaders(history: AttemptHistory, scorer: Callable[[StageResult], float],
@@ -198,11 +201,3 @@ def get_trunk_leaders(history: AttemptHistory, scorer: Callable[[StageResult], f
             continue
         leaders.append(leader)
     return leaders
-
-
-def _score(attempt: Attempt, scorer) -> float:
-    result = attempt.result
-    if not result.completed:
-        return -1.0
-    last = list(result.stages.values())[-1]
-    return scorer(last)

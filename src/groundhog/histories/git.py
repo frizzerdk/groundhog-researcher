@@ -843,6 +843,14 @@ class GitAttemptHistory(AttemptHistory):
         attempts.sort(key=lambda a: (a.created_at, a.id))
         return attempts
 
+    def fingerprint(self):
+        """One ref scan — the committed set is exactly ``refs/attempts/``,
+        and a commit's status is immutable, so the shas alone suffice."""
+        self._maybe_fetch()
+        out = self._git_text("for-each-ref", "--format=%(objectname)",
+                             "refs/attempts/")
+        return tuple(dict.fromkeys(s for s in out.splitlines() if s))
+
     def get(self, id: str) -> Optional[GitAttempt]:
         res = self._git("rev-parse", "--verify", "--quiet", f"{id}^{{commit}}",
                         check=False)

@@ -104,6 +104,64 @@ many seeds as A, but its spread is 8x larger (on one seed local search got
 stuck at 0.37) — a high-variance mix, not an improvement. Ties in win
 counts with a large mean delta are a hint to look at the per-seed lines.
 
+## The synthetic landscape — the instrument for search research
+
+`MockTask` is one number and `MockStrategy` samples it uniformly, so it
+cannot tell a good search policy from a bad one. `groundhog.bench.landscape`
+is the task built for that question: a seedable multimodal fitness
+landscape (several basins of different heights, one global optimum that is
+rare under fresh sampling, a shared "tricks" subspace, saturation near
+every peak, per-genome measurement noise) plus three simulated producers
+that follow the full attempt loop through the standard finish:
+
+| producer | what it does | maps to |
+|---|---|---|
+| `LandscapeImprove` | a local step from `toolkit.get_prior`, sometimes a breakthrough jump toward the basin centre | `Improve` |
+| `LandscapeFresh` | founds a new family (`core_direction.md` = `basin-<b>`) in a basin no attempt has visited; skips when all are founded | `FreshApproach` |
+| `LandscapeCross` | keeps the parent's position, copies the tricks of another family's best | `CrossPollinate` |
+
+Every knob is a `param` (`LandscapeImprove.Config().describe()` lists them).
+Families, gates, cost metadata and the population view behave exactly as
+for LLM strategies, so a search policy tuned here plugs into a real run
+unchanged.
+
+```python
+from groundhog.bench.landscape import landscape_bench
+
+def bench_config():
+    return landscape_bench("rotation-6-2-2", n_iterations=40, n_basins=8)
+```
+
+`landscape_bench(name, *, strategies=None, n_iterations=40, search_factory=None,
+seed_strategy="fresh", **landscape_kwargs)` — the default schedule is
+6 improve / 2 cross / 2 fresh, seeded by one fresh attempt; `landscape_kwargs`
+(`n_basins`, `position_dims`, `trick_dims`, `noise`, `min_height`,
+`trick_width`) shape the landscape for every seed. A 40-iteration seed
+runs in about a quarter of a second.
+
+## Comparing search policies
+
+`BenchConfig.search_factory` builds the `Search` the optimizer runs — a
+fresh instance per seed, so no policy state leaks between seeds. With a
+search, `strategies` is the registry its plans resolve against (bare
+instances are fine); see `docs/search.md` for the contract and a worked
+policy.
+
+```python
+from groundhog.bench.landscape import LandscapeFresh, LandscapeImprove, landscape_bench
+from my_searches import ImproveOrFresh
+
+def bench_config():
+    return landscape_bench("improve-or-fresh",
+                           strategies=[LandscapeImprove(), LandscapeFresh()],
+                           search_factory=lambda: ImproveOrFresh(patience=3),
+                           seed_strategy=None)
+```
+
+```
+$ groundhog bench compare rotation.py improve_or_fresh.py --seeds 20
+```
+
 ## Real-LLM configs
 
 `configure_toolkit` makes LLM-dependence injectable:

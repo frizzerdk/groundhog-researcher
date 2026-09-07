@@ -6,6 +6,7 @@ from groundhog.base.types import (
 from groundhog.base.attempt_history import Attempt, Workspace, AttemptHistory
 from groundhog.base.strategy import Strategy, StrategyConfig, param
 from groundhog.base.optimizer import Optimizer
+from groundhog.base.search import Plan, Search
 from groundhog.base.backend import (
     PromptPart, TextPart, ImagePart, AudioPart, Prompt,
     LLMBackend, LLMResponse, BackendRegistry,

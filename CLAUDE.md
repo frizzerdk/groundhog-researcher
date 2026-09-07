@@ -11,12 +11,16 @@ The package is published to PyPI as `groundhog-researcher` and exposes the `grou
 ## Common commands
 
 ```bash
-# Test suite (~336 tests, fast — runs in under a minute)
+# Test suite (~720 tests, fast — runs in under a minute)
 pytest
 
 # Iterating on a single area (preferred during work)
 pytest tests/test_concepts.py -x          # core primitives — fastest, broadest coverage
 pytest tests/test_agent_concepts.py        # agent backends, AgentStrategy, sandbox behavior
+pytest tests/test_search_seam.py tests/test_population.py tests/test_landscape.py   # the search layer
+
+# Offline search research — no API spend, deterministic per seed (docs/search.md, docs/benchmarking.md)
+groundhog bench compare a.py b.py --seeds 20   # two BenchConfigs (strategy mixes or search_factory policies)
 
 # A single test
 pytest tests/test_concepts.py -k <name>
@@ -53,6 +57,7 @@ cd tests/e2e_mnist_agent && uv run task.py llm 4      # LLM-strategy rotation (I
 - **Config is self-documenting.** Every knob is `param(default, "description")`, introspectable via `Config.describe()`.
 - **Nothing is discarded.** Every attempt — success or failure — is recorded; failures inform future strategies.
 - **Trunks are derived, not stored.** Apply a scorer to the tree to get trunks; never persist trunk membership.
+- **Searches decide from the population view.** `toolkit.population()` is the run read once into plain `Node` records (utils/population.py), rebuilt only when `history.fingerprint()` changes. A decision (prior selection, a `Search.next`) walks it; it never re-reads the store per choice. Anything a decision depends on must be re-derivable from the tree — no counters that live only on the search object.
 
 ## Releasing
 
@@ -70,7 +75,8 @@ Four layers, each implemented in its own subpackage. `base/` defines interfaces 
 
 ```
 USER CODE  →  OPTIMIZER  →  STRATEGY  →  AGENT BACKEND  →  AGENT CLI
-                                       (or LLM BACKEND for non-agent strategies)
+                  ↑                    (or LLM BACKEND for non-agent strategies)
+               SEARCH  (what runs next: strategy + config + prior)
 ```
 
 ### `base/` — interfaces
@@ -80,6 +86,7 @@ USER CODE  →  OPTIMIZER  →  STRATEGY  →  AGENT BACKEND  →  AGENT CLI
 - **`Strategy.__call__(toolkit, config=None)`** is the unit of progress. It selects a prior, creates a `Workspace`, generates+evaluates a candidate, and `ws.commit(result, ...)` writes an immutable `Attempt`.
 - **`Toolkit`** is a `SimpleNamespace`-like container the optimizer hands to strategies (holds `task`, `history`, `learnings`, `llm`, `agent`, `agent_tools`, `attempt_logger`, `attempt_log`, `ws` (the attempt pointer), `gates` (GateKit — pure legitimacy facts, utils/gates.py), `finalize` (the standard finish — promote/gates/record/commit/score-note in one call, utils/finalize.py), plus user-added capabilities). `Toolkit.__setattr__` warns when overriding a public attribute; **underscore-prefixed names skip the warning** — use `_foo` for private bookkeeping the optimizer passes through (e.g. `_current_queue_label`).
 - **`AttemptHistory`** is the immutable-tree interface (`workspace(parent)`, `get(num)`, iteration, `best(scorer)` — re-scores on demand, never persists scores). `FolderAttemptHistory` is the default implementation; its on-disk convention (`attempts/<num>_<parent>/` directories with `solution.py`, `result.json`, `attemptlog.jsonl`/`.md`, agent raw streams) is implementation detail, not part of the interface contract — other backends (DB, object store, etc.) can implement the same interface differently.
+- **`Search.next(toolkit) → Plan | None`** is the "what next?" decision (`base/search.py`). A `Plan` names the strategy (registered name or instance), a call-time `config`, and optionally the `prior` attempt id; the optimizer resolves the name, pins `toolkit.get_prior` to the planned prior for that call (`utils.selection.pinned_prior`), runs the strategy, and repeats. `None` ends the run. Queue items run before the search is asked.
 - **`AgentBackend.run(spec: AgentSpec) → AgentResult`** is the contract every CLI agent wrapper implements. `AgentSpec` carries `goal`, `workspace`, `tools` (a list of `AgentTool`s exposed via the HTTP tool server), `allowed_tools` / `denied_tools` (permission rules), `model`, `effort`, `budget_usd`, `session_id`, and `on_event` (callback fired per streamed event — **every backend's subprocess loop must call this**).
 
 ### `strategies/` — two families
@@ -90,7 +97,11 @@ USER CODE  →  OPTIMIZER  →  STRATEGY  →  AGENT BACKEND  →  AGENT CLI
 
 ### `optimizers/` — one implementation
 
-`SimpleOptimizer` builds the `Toolkit`, loops `n` times, runs strategies in a weighted rotation (`[(strategy, weight), ...]`), seeds with `seed_strategy` if the history is empty, and routes attempt-level emissions through `toolkit.attempt_logger` (typed events → `attemptlog.jsonl`/`.md` + the live console box, which auto-detects TTY vs CI/log mode).
+`SimpleOptimizer` consumes a finished `Toolkit`, loops `n` times asking its `Search` for a `Plan` (queue items first), seeds with `seed_strategy` if the history is empty, and routes attempt-level emissions through `toolkit.attempt_logger` (typed events → `attemptlog.jsonl`/`.md` + the live console box, which auto-detects TTY vs CI/log mode). `strategies=[(strategy, weight), ...]` both registers the strategies plans resolve against and, absent `search=`, defines the default `RotationSearch` schedule.
+
+### `searches/` — search policies
+
+`RotationSearch` is the default: the weighted schedule with its cursor persisted in `rotation_state.json`. Any other policy subclasses `Search`, decides from `toolkit.population()`, and is measured offline with `groundhog bench` on the synthetic landscape (`bench/landscape.py`: a seedable multimodal task plus `LandscapeImprove` / `LandscapeFresh` / `LandscapeCross` producers that run the full attempt loop with no LLM). `BenchConfig.search_factory` builds one fresh search per seed. See `docs/search.md`.
 
 ### `agents/` — five CLI wrappers
 

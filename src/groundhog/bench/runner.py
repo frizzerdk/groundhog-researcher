@@ -46,6 +46,10 @@ class BenchConfig:
     ``configure_toolkit(toolkit)`` runs after assembly and is the injection
     point for LLM-backed configs (e.g. ``toolkit.llm = auto_registry()``) —
     those work but cost money.
+    ``search_factory()`` builds the Search the optimizer runs — a FRESH one
+    per seed, so no policy state leaks between seeds. ``None`` keeps the
+    default rotation over ``strategies``; with a search, ``strategies`` is
+    the registry its plans resolve against.
     """
     name: str
     task_factory: Callable[[int], object]
@@ -54,6 +58,7 @@ class BenchConfig:
     seed_strategy: object = None
     through: Optional[str] = None
     configure_toolkit: Optional[Callable] = None
+    search_factory: Optional[Callable[[], object]] = None
 
 
 @dataclass
@@ -161,6 +166,7 @@ def _run_seed(config: BenchConfig, seed: int, quiet: bool = True) -> SeedRun:
                 toolkit,
                 strategies=_normalize_schedule(config.strategies),
                 seed_strategy=config.seed_strategy,
+                search=config.search_factory() if config.search_factory else None,
             )
             optimizer.run(n=config.n_iterations)
         scorer = scorer_for(task, config.through)

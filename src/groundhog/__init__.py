@@ -6,6 +6,7 @@ from groundhog.base import (
     EvalStage, StageResult, EvaluationResult,
     Attempt, Workspace, AttemptHistory,
     Strategy, StrategyConfig, param, Optimizer,
+    Plan, Search,
     PromptPart, TextPart, ImagePart, AudioPart, Prompt,
     LLMBackend, LLMResponse, BackendRegistry,
     Learnings, Acceptance, Toolkit,
@@ -22,7 +23,9 @@ from groundhog.tools.cost_estimate import estimate_cost, estimate_total_cost
 # Default implementations
 from groundhog.assemble import assemble_toolkit
 from groundhog.utils.selection import SelectionPolicy, scorer_for
+from groundhog.utils.population import Population, PopulationView
 from groundhog.optimizers.simple import SimpleOptimizer
+from groundhog.searches.rotation import RotationSearch
 from groundhog.histories.folder import FolderAttemptHistory
 from groundhog.histories.git import GitAttemptHistory, SyncPolicy
 from groundhog.learnings.markdown import MarkdownLearnings

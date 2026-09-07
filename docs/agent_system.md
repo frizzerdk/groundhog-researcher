@@ -1,7 +1,7 @@
 # Agent System Architecture
 
 Four layers, each with a clear boundary:
-- **Toolkit** (`assemble_toolkit`) is the bench — task, history, learnings, backends, default tools, gates, the standard finish. The optimizer is a *consumer*: it owns the strategy rotation and the run loop, nothing else.
+- **Toolkit** (`assemble_toolkit`) is the bench — task, history, learnings, backends, default tools, gates, the standard finish. The optimizer is a *consumer*: it owns the run loop and asks its `Search` (default: the weighted rotation) what runs next, nothing else.
 - **Strategy** owns phasing, permissions, workspace lifecycle, and per-phase tool building
 - **Backend** owns subprocess, tool exposure, event logging
 - **Agent** (CLI process) does the actual work with whatever tools/permissions it was given
@@ -37,8 +37,9 @@ TOOLKIT ASSEMBLY (assemble_toolkit) + OPTIMIZER (SimpleOptimizer)
 |  |
 |  # SimpleOptimizer consumes the finished toolkit:
 |  for i in range(n):
-|      strategy = next(rotation)                  # weighted schedule; queue can override
-|      strategy(toolkit)  --->
+|      plan = queue item or search.next(toolkit)  # default search: the weighted rotation
+|      strategy = resolve(plan.strategy)          # pinned to plan.prior when one is planned
+|      strategy(toolkit, config=plan.config)  --->
 |
 v
 STRATEGY (AgentStrategy.__call__)

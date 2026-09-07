@@ -204,6 +204,14 @@ class AttemptHistory(ABC):
         priori (e.g. the per-tag ``tag-<name>`` keys)."""
         return {}
 
+    def fingerprint(self):
+        """A cheap, comparable token that changes whenever the committed
+        set changes — what a derived-view cache (``toolkit.population``)
+        keys on. Default: every committed id with its status, read via
+        ``list``. Backends with a cheaper listing (one ref scan) override.
+        """
+        return tuple((a.id, a.status) for a in self.list(only_done=False))
+
     def materialize(self, attempt_or_id) -> Path:
         """Ensure the attempt's files exist as a folder on disk; return it.
 
