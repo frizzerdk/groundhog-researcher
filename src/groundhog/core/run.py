@@ -35,6 +35,10 @@ DEFAULT_IGNORE = ("__pycache__/*", "*/__pycache__/*", "*.pyc", ".gh/*", ".venv/*
 CORE_DIRECTION = "core_direction.md"
 
 
+class GateError(ValueError):
+    """The workspace files fail a gate, so the attempt cannot close as done."""
+
+
 class CapError(PermissionError):
     """A stage above the working stage was asked for by a steering caller."""
 
@@ -183,7 +187,12 @@ class Run:
 
 
 class Workspace:
-    """One in-flight attempt. Everything happens inside `path` until commit or abort."""
+    """One in-flight attempt. Everything happens inside `path` until commit or abort.
+
+    A workspace whose work stopped early (timeout, crash) is held open, with the
+    reason, instead of being committed. Close it once its files pass the gates,
+    continue the work in it, or abort it.
+    """
 
     def __init__(self, run: Run, label: str, path: Path, state: dict):
         self.run = run
@@ -215,6 +224,25 @@ class Workspace:
         """Mark a deliberate change of the inherited core direction."""
         self.state["direction_change"] = reason
         atomic_write(self.dir / "state.json", json.dumps(self.state, indent=1, default=repr))
+
+    def hold(self, reason: str) -> None:
+        """Leave the attempt open: its work stopped before it was ready to commit."""
+        self.state["held"] = {"reason": reason, "at": now_iso()}
+        atomic_write(self.dir / "state.json", json.dumps(self.state, indent=1, default=repr))
+        self.log.log("held", {"reason": reason})
+
+    @property
+    def held(self) -> str:
+        return (self.state.get("held") or {}).get("reason", "")
+
+    def close(self, name: Optional[str] = None, measure: Optional[bool] = None) -> Attempt:
+        """Commit as done if the current files pass the gates; otherwise stay open."""
+        from groundhog.core.gates import check_gates
+
+        gate = check_gates(self, self.candidate_files())
+        if gate.failure:
+            raise GateError(gate.failure)
+        return self.commit(name=name, measure=measure)
 
     def core_direction(self) -> str:
         p = self.path / CORE_DIRECTION

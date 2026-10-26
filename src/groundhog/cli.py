@@ -16,7 +16,7 @@ from typing import Optional
 
 from groundhog.base.history import FAILED
 from groundhog.base.task import Task
-from groundhog.core.run import CORE_DIRECTION, CapError, Run
+from groundhog.core.run import CORE_DIRECTION, CapError, GateError, Run
 from groundhog.core.tools import attempt_text, first_line, outcomes_text, ranking_text
 from groundhog.core.views import score_text
 
@@ -137,7 +137,8 @@ def cmd_new(run: Run, args) -> None:
 
 def cmd_open(run: Run, args) -> None:
     for ws in run.open_workspaces():
-        print(f"{ws.label} | {ws.producer} | parent {ws.parent[:10] if ws.parent else '-'} | {ws.path}")
+        held = f" | HELD: {first_line(ws.held, 80)}" if ws.held else ""
+        print(f"{ws.label} | {ws.producer} | parent {ws.parent[:10] if ws.parent else '-'} | {ws.path}{held}")
 
 
 def _ws(run: Run, label: Optional[str]):
@@ -174,6 +175,31 @@ def cmd_commit(run: Run, args) -> None:
     print(f"committed {a.short} {a.id[:10]} [{a.status}]" + (f" flags={','.join(a.flags)}" if a.flags else "")
           + (f" failure: {a.failure}" if a.failure else ""))
     if a.ok:
+        print(ranking_text(run, 5))
+
+
+def cmd_close(run: Run, args) -> None:
+    ws = _ws(run, args.label)
+    try:
+        a = ws.close(name=args.name, measure=not args.no_measure)
+    except GateError as e:
+        raise SystemExit(f"not closed: {e}. Fix the files, or commit --failed, or abort.")
+    print(f"closed {a.short} {a.id[:10]} [{a.status}]" + (f" flags={','.join(a.flags)}" if a.flags else ""))
+    print(ranking_text(run, 5))
+
+
+def cmd_resume(run: Run, args) -> None:
+    from groundhog.agents.claude_code import ClaudeCode
+    from groundhog.strategies.agent import AgentAttempt
+
+    ws = _ws(run, args.label)
+    strategy = AgentAttempt(mode=ws.state["meta"].get("mode", "refine"))
+    out = strategy.resume(run.toolkit(agent=ClaudeCode(model=args.model)), ws.label,
+                          {"timeout_s": args.minutes * 60})
+    if isinstance(out, dict):
+        print(f"still held {out['held']}: {out['reason']} | ${out['cost_usd']:.3f}")
+    else:
+        print(f"committed {out.short} {out.id[:10]} [{out.status}] {out.name}")
         print(ranking_text(run, 5))
 
 
@@ -251,13 +277,23 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("reason")
     s.add_argument("--label")
     s.set_defaults(fn=cmd_direction)
-    s = a.add_parser("commit", help="commit (gates run; failed attempts commit too)")
+    s = a.add_parser("commit", help="commit (gates run; a gate failure commits as failed)")
     s.add_argument("label", nargs="?")
     s.add_argument("--name")
     s.add_argument("--strategy", help="record which strategy made this attempt")
     s.add_argument("--failed", metavar="REASON", help="commit as failed")
     s.add_argument("--no-measure", action="store_true")
     s.set_defaults(fn=cmd_commit)
+    s = a.add_parser("close", help="commit a held attempt as done if its files pass the gates")
+    s.add_argument("label", nargs="?")
+    s.add_argument("--name")
+    s.add_argument("--no-measure", action="store_true")
+    s.set_defaults(fn=cmd_close)
+    s = a.add_parser("resume", help="continue a held agent attempt in its session")
+    s.add_argument("label", nargs="?")
+    s.add_argument("--model", default="haiku")
+    s.add_argument("--minutes", type=float, default=30.0)
+    s.set_defaults(fn=cmd_resume)
     s = a.add_parser("abort", help="discard an open attempt")
     s.add_argument("label", nargs="?")
     s.set_defaults(fn=cmd_abort)

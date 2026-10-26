@@ -129,20 +129,64 @@ def test_cross_reads_another_family(run, toolkit):
     assert not Path(ref).exists()
 
 
-def test_failed_agent_result_commits_failed_attempt(run, toolkit):
+def test_failed_agent_result_holds_the_attempt_open(run, toolkit):
     toolkit = kit(run, ok=False)
-    a = AgentAttempt(mode="fresh", rounds=1)(toolkit)
+    out = AgentAttempt(mode="fresh", rounds=1)(toolkit)
+    assert out["reason"].startswith("agent: the CLI crashed") and out["cost_usd"] == pytest.approx(0.25)
+    [ws] = run.open_workspaces()
+    assert ws.label == out["held"] and ws.held == out["reason"]
+    assert ws.state["meta"]["session_id"] == toolkit.agent.specs[0].session_id
+    assert len(run.history) == 0
+
+
+def test_agent_exception_holds_the_attempt_open(run, toolkit):
+    toolkit = kit(run, error=RuntimeError("socket gone"))
+    out = AgentAttempt(mode="fresh", rounds=1)(toolkit)
+    assert "RuntimeError: socket gone" in out["reason"]
+    assert len(run.open_workspaces()) == 1 and len(run.history) == 0
+
+
+def test_on_failure_commit_commits_a_failed_attempt(run, toolkit):
+    toolkit = kit(run, ok=False)
+    a = AgentAttempt(mode="fresh", rounds=1, on_failure="commit")(toolkit)
     assert a.status == FAILED and a.failure.startswith("agent: the CLI crashed")
-    assert len(toolkit.agent.specs) == 1
-    assert run.store.for_attempt(a.id) == []
+    assert run.store.for_attempt(a.id) == [] and run.open_workspaces() == []
     assert a.cost_usd == pytest.approx(0.25)
 
 
-def test_agent_exception_commits_failed_attempt(run, toolkit):
-    toolkit = kit(run, error=RuntimeError("socket gone"))
-    a = AgentAttempt(mode="fresh", rounds=1)(toolkit)
-    assert a.status == FAILED and "RuntimeError: socket gone" in a.failure
+def test_held_attempt_closes_when_it_passes_the_gates(run, toolkit):
+    from groundhog.core.run import GateError
+    out = AgentAttempt(mode="fresh", rounds=1)(kit(run, ok=False))
+    ws = run.workspace(out["held"])
+    (ws.path / CORE_DIRECTION).unlink()
+    with pytest.raises(GateError):
+        ws.close()
+    assert len(run.open_workspaces()) == 1
+    (ws.path / CORE_DIRECTION).write_text("constant\n", encoding="utf-8")
+    a = ws.close(name="closed by hand")
+    assert a.status == DONE and a.name == "closed by hand" and a.cost_usd == pytest.approx(0.25)
     assert run.open_workspaces() == []
+
+
+def test_resume_continues_the_held_session_then_commits(run, toolkit):
+    toolkit = kit(run, ok=False)
+    strategy = AgentAttempt(mode="fresh", rounds=1)
+    out = strategy(toolkit)
+    a = strategy.resume(toolkit, out["held"])
+    first, again, reflect = toolkit.agent.specs
+    assert again.resume and again.session_id == first.session_id and "stopped" in again.goal
+    assert reflect.goal == REFLECT
+    assert a.status == DONE and a.cost_usd == pytest.approx(0.75)
+    assert [e["kind"] for e in ledger_of(run, a)] == ["tried", "tried", "saw"]
+    assert run.open_workspaces() == []
+
+
+def test_loop_counts_held_attempts_cost(run, toolkit):
+    lines = []
+    made = loop(run, kit(run, ok=False), [(AgentAttempt(mode="fresh", rounds=1), 1)], n=2,
+                out=lines.append)
+    assert made == [] and len(run.open_workspaces()) == 2
+    assert sum("held" in line for line in lines) == 2 and "$0.500" in lines[-1]
 
 
 def test_loop_two_strategies_parallel(run, toolkit):

@@ -2,6 +2,7 @@
 workers in parallel, a spend limit. It only schedules; strategies do the work.
 `between` strategies (e.g. Condense) run after every attempt and decide
 themselves whether there is work to do, so they never take an attempt slot.
+A strategy that holds its attempt open returns a dict with `held` and `cost_usd`.
 """
 
 from __future__ import annotations
@@ -47,7 +48,11 @@ def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int
         elif isinstance(a, dict):
             with lock:
                 side_cost.append(float(a.get("cost_usd", 0.0)))
-            out(f"[{i}/{n}] {getattr(strategy, 'name', strategy)}: {a}")
+            if "held" in a:
+                out(f"[{i}/{n}] {getattr(strategy, 'name', strategy)} held open {a['held']}: "
+                    f"{a.get('reason', '')[:80]} | ${a.get('cost_usd', 0.0):.3f} (total ${spent():.3f})")
+            else:
+                out(f"[{i}/{n}] {getattr(strategy, 'name', strategy)}: {a}")
         return a
 
     def one(i: int, strategy: Any) -> Optional[Attempt]:

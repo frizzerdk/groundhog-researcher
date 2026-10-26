@@ -1,6 +1,7 @@
 """One CLI-agent session makes one attempt: select a prior, open a workspace,
 let the agent work with the attempt tools, let it reflect into the ledger,
-commit. A failed session still commits, as a failed attempt.
+commit. A session that stops early (timeout, crash) leaves the attempt open,
+with its session id: close it, resume it (`resume`), or abort it.
 
 Modes:
   refine  build on a selected prior; keep its core direction
@@ -15,7 +16,7 @@ import random
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from groundhog.base.agent import AgentEvent, AgentResult, AgentSpec
 from groundhog.base.history import DONE, FAILED, Attempt
@@ -35,6 +36,7 @@ class AgentConfig(Config):
     rounds: int = param(3, "work rounds per session; each later round resumes it to try another idea")
     reflect: bool = param(True, "resume the session once to write the ledger")
     max_families: int = param(8, "how many existing directions a fresh attempt is shown")
+    on_failure: str = param("open", "open: hold a stopped session's attempt for close or resume | commit: commit it as failed")
 
 
 WORK = """\
@@ -64,6 +66,12 @@ Measure it with `eval`. If it is worse, restore your best version. Record it in 
 Finish with a short summary.
 """
 
+RESUME = """Your last session on this attempt stopped before the attempt was committed: {reason}.
+Continue in the same workspace. First make sure the candidate files hold a valid
+candidate and measure it with `eval`. Then improve it if time allows.
+You have about {minutes} minutes. Finish with a short summary.
+"""
+
 REFLECT = """\
 Before this attempt is committed: record what this attempt tried and what you saw, in the ledger.
 Use `ledger tried "..."` and `ledger saw "..."` (cite measurement ids only if you have them).
@@ -76,11 +84,11 @@ for example `HOG features + logistic regression: val 0.77`.
 class AgentAttempt(Strategy):
     Config = AgentConfig
 
-    def __call__(self, toolkit: Any, config: Optional[AgentConfig] = None) -> Attempt:
+    def __call__(self, toolkit: Any, config: Optional[AgentConfig] = None) -> Union[Attempt, dict]:
         cfg = self.config.merged(config)
         run = toolkit.run
         prior, other = self.select(toolkit, cfg)
-        ws = self.open(run, prior, cfg)
+        ws = self.open(run, prior, other, cfg)
         refs = self.references(run, ws, other)
         try:
             result = self.work(toolkit, ws, prior, other, refs, cfg)
@@ -88,13 +96,36 @@ class AgentAttempt(Strategy):
                 if not (result.ok and result.session_id):
                     break
                 result = self.again(toolkit, ws, result, refs, cfg, k)
-            summary = result.text
-            if cfg.reflect and result.ok and result.session_id:
-                summary = self.reflect(toolkit, ws, result, refs, cfg) or summary
-            return self.finish(ws, result, summary)
+            return self.wrap_up(toolkit, ws, result, refs, cfg)
         except Exception as e:
-            ws.log.log("error", {"error": f"{type(e).__name__}: {e}"})
-            return ws.commit(status=FAILED, failure=f"{type(e).__name__}: {e}")
+            return self.stopped(ws, f"{type(e).__name__}: {e}", cfg)
+        finally:
+            for r in refs:
+                shutil.rmtree(r, ignore_errors=True)
+
+    def resume(self, toolkit: Any, label: str, config: Optional[AgentConfig] = None) -> Union[Attempt, dict]:
+        """Continue a held attempt: the same workspace, its agent session resumed."""
+        cfg = self.config.merged(config)
+        run = toolkit.run
+        ws = run.workspace(label)
+        other = run.history.get(ws.state["meta"]["other"]) if ws.state["meta"].get("other") else None
+        refs = self.references(run, ws, other)
+        try:
+            session = ws.state["meta"].get("session_id")
+            if session:
+                prompt = RESUME.format(reason=ws.held or "unknown", minutes=round(cfg.timeout_s / 60))
+                ws.log.log("user", {"text": prompt})
+                result = toolkit.agent.run(self.spec(toolkit, ws, prompt, refs, cfg,
+                                                     session_id=session, resume=True))
+                ws.log.log("agent_done", {"ok": result.ok, "error": result.error, "turns": result.turns,
+                                          "seconds": round(result.seconds, 1), "session_id": result.session_id,
+                                          "resumed": True})
+            else:
+                prior = run.history.get(ws.parent) if ws.parent else None
+                result = self.work(toolkit, ws, prior, other, refs, cfg)
+            return self.wrap_up(toolkit, ws, result, refs, cfg)
+        except Exception as e:
+            return self.stopped(ws, f"{type(e).__name__}: {e}", cfg)
         finally:
             for r in refs:
                 shutil.rmtree(r, ignore_errors=True)
@@ -119,9 +150,12 @@ class AgentAttempt(Strategy):
         others = [a for a, _ in views.ranking(run.working_stage) if views.family_root(a).id != mine]
         return prior, (others[0] if others else None)
 
-    def open(self, run, prior: Optional[Attempt], cfg: AgentConfig) -> Workspace:
+    def open(self, run, prior: Optional[Attempt], other: Optional[Attempt], cfg: AgentConfig) -> Workspace:
+        meta = {"mode": cfg.mode, "strategy": f"agent-{cfg.mode}"}
+        if other is not None:
+            meta["other"] = other.id
         return run.start(parent=prior.id if prior else None, producer=f"agent-{cfg.mode}",
-                         fresh=prior is None, meta={"mode": cfg.mode, "strategy": f"agent-{cfg.mode}"})
+                         fresh=prior is None, meta=meta)
 
     def references(self, run, ws: Workspace, other: Optional[Attempt]) -> list[Path]:
         if other is None:
@@ -174,8 +208,9 @@ class AgentAttempt(Strategy):
     def work(self, toolkit: Any, ws: Workspace, prior, other, refs, cfg: AgentConfig) -> AgentResult:
         goal = self.goal(toolkit.run, ws, self.job(toolkit.run, ws, prior, other, refs, cfg), cfg)
         ws.log.log("user", {"text": goal})
-        result = toolkit.agent.run(self.spec(toolkit, ws, goal, refs, cfg,
-                                             session_id=str(uuid.uuid4())))
+        session = str(uuid.uuid4())
+        ws.set_meta(session_id=session)
+        result = toolkit.agent.run(self.spec(toolkit, ws, goal, refs, cfg, session_id=session))
         ws.log.log("agent_done", {"ok": result.ok, "error": result.error, "turns": result.turns,
                                   "seconds": round(result.seconds, 1), "session_id": result.session_id})
         return result
@@ -198,8 +233,19 @@ class AgentAttempt(Strategy):
         ws.log.log("reflect_done", {"ok": r.ok, "text": r.text[:500], "error": r.error})
         return r.text if r.ok else ""
 
-    def finish(self, ws: Workspace, result: AgentResult, summary: str) -> Attempt:
-        name = first_line(summary, 60) or first_line(ws.core_direction(), 60) or ws.producer
+    def wrap_up(self, toolkit: Any, ws: Workspace, result: AgentResult, refs,
+                cfg: AgentConfig) -> Union[Attempt, dict]:
         if not result.ok:
-            return ws.commit(status=FAILED, failure=f"agent: {result.error[:300]}", name=name)
+            return self.stopped(ws, f"agent: {result.error[:300]}", cfg)
+        summary = result.text
+        if cfg.reflect and result.session_id:
+            summary = self.reflect(toolkit, ws, result, refs, cfg) or summary
+        name = first_line(summary, 60) or first_line(ws.core_direction(), 60) or ws.producer
         return ws.commit(status=DONE, name=name)
+
+    def stopped(self, ws: Workspace, reason: str, cfg: AgentConfig) -> Union[Attempt, dict]:
+        ws.log.log("error", {"error": reason})
+        if cfg.on_failure == "commit":
+            return ws.commit(status=FAILED, failure=reason, name=first_line(ws.core_direction(), 60) or None)
+        ws.hold(reason)
+        return {"held": ws.label, "reason": reason, "cost_usd": ws.log.total_cost()}
