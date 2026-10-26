@@ -1,0 +1,73 @@
+"""The simple loop: weighted strategy rotation, optional seed strategy, a few
+workers in parallel, a spend limit. It only schedules; strategies do the work.
+"""
+
+from __future__ import annotations
+
+import random
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Callable, Optional, Sequence
+
+from groundhog.base.history import Attempt
+from groundhog.core.run import Run, pick_weighted
+from groundhog.core.util import safe_print
+from groundhog.core.views import score_text
+
+
+def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int,
+         seed_strategy: Any = None, parallel: int = 1, budget_usd: Optional[float] = None,
+         rng: Optional[random.Random] = None, out: Callable[[str], None] = safe_print) -> list[Attempt]:
+    rng = rng or getattr(toolkit, "rng", None) or random.Random()
+    if getattr(toolkit, "rng", None) is None:
+        toolkit.rng = rng
+    made: list[Attempt] = []
+    lock = threading.Lock()
+    t0 = time.monotonic()
+
+    def spent() -> float:
+        return sum(a.cost_usd for a in made)
+
+    def one(i: int, strategy: Any) -> Optional[Attempt]:
+        if budget_usd is not None and spent() >= budget_usd:
+            return None
+        started = time.monotonic()
+        try:
+            a = strategy(toolkit)
+        except Exception as e:
+            out(f"[{i}/{n}] {getattr(strategy, 'name', strategy)} crashed: {type(e).__name__}: {e}")
+            return None
+        if isinstance(a, Attempt):
+            with lock:
+                made.append(a)
+            out(_line(run, i, n, a, time.monotonic() - started, spent()))
+        return a
+
+    leaders = [a for a in run.history if a.ok]
+    if seed_strategy is not None and not leaders:
+        one(0, seed_strategy)
+
+    with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
+        futures = []
+        for i in range(1, n + 1):
+            futures.append(pool.submit(one, i, pick_weighted(strategies, rng)))
+            if parallel > 1 and i <= parallel:
+                time.sleep(0.5)
+        for f in as_completed(futures):
+            f.result()
+    out(f"loop done: {len(made)} attempts, ${spent():.3f}, {time.monotonic() - t0:.0f}s")
+    return made
+
+
+def _line(run: Run, i: int, n: int, a: Attempt, secs: float, spent: float) -> str:
+    views = run.views()
+    stage = run.working_stage
+    scores = views.scores(stage)
+    best = views.best(stage)
+    mine = score_text(scores[a.id].score) if a.id in scores else "-"
+    flags = f" [{','.join(a.flags)}]" if a.flags else ""
+    status = a.status if a.ok else f"FAILED ({a.failure[:60]})"
+    return (f"[{i}/{n}] {a.short} {a.producer} {status}{flags} | {stage}={mine} | "
+            f"best={score_text(best[1].score) if best else '-'} | ${a.cost_usd:.3f} (total ${spent:.3f}) "
+            f"| {secs:.0f}s | {a.name[:50]}")

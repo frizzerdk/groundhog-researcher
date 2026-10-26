@@ -16,9 +16,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
 ]
-dependencies = [
-    "python-dotenv",
-]
+dependencies = []
 
 [project.scripts]
 groundhog = "groundhog.cli:main"
@@ -26,6 +24,7 @@ ghg = "groundhog.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "pytest-cov>=4.0", "ruff>=0.4"]
+mnist = ["numpy", "scikit-learn"]
 
 [tool.hatch.version]
 path = "src/groundhog/__init__.py"

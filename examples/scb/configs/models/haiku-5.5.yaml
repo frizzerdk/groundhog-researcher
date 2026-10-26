@@ -1,0 +1,18 @@
+# API-equivalent prices (USD per million tokens), used for the cost readings
+# only: a subscription run is not billed per token. Check against current rates.
+internal_name: claude-haiku-5-5
+provider: anthropic
+pricing:
+  input: 1
+  output: 5
+  cache_read: 0.10
+  cache_write: 1.25
+# Claude 5 family: adaptive thinking, steered by effort level.
+thinking_style: effort
+aliases:
+  - claude-haiku-5-5
+  - haiku-5.5
+
+agent_specific:
+  claude_code:
+    endpoint: anthropic

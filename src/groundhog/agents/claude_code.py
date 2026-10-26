@@ -1,395 +1,197 @@
-"""ClaudeCodeAgentBackend — runs Claude Code CLI as a subprocess with tool access.
+"""Claude Code CLI as an agent backend (`claude -p`, stream-json).
 
-Tools are exposed via a localhost HTTP server with bash wrapper scripts
-prepended to PATH so the CLI can call them via Bash.
-
-Ported from EvaluatableExperiments/src/agents/implementations/claude_code.py.
-Simplified: flat constructor params, unified AgentSpec, centralized tool_server.
+When the sandbox does not hold the boundary itself, Claude's own rules do:
+restricted mode (user/project settings ignored, file tools confined to the
+working directories), `dontAsk` with no prompts, and deny rules on every
+read-only directory. The shell tool is not confined by these rules.
 """
 
+from __future__ import annotations
+
+import dataclasses
 import json
-import os
-import subprocess
+import shutil
 import tempfile
+import threading
 import time
 import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Optional, Sequence
 
-from groundhog.base.agent import AgentBackend, AgentResult, AgentSpec
-from groundhog.agents.tool_server import (
-    ToolServer,
-    build_tool_docs,
-    cleanup_wrappers,
-    generate_wrappers,
-)
+from groundhog.agents.mailbox import Mailbox
+from groundhog.base.agent import AgentBackend, AgentEvent, AgentResult, AgentSpec
+from groundhog.base.sandbox import Sandbox, SandboxSpec
+from groundhog.sandboxes.local import LocalSandbox
+
+TOOLS = ("Bash", "Read", "Write", "Edit", "Glob", "Grep")
 
 
-class ClaudeCodeAgentBackend(AgentBackend):
-    """Agent backend that runs the claude CLI as a subprocess.
+def rule_path(p: Path) -> str:
+    """Claude permission-rule form of an absolute path: //c/Users/... on Windows."""
+    s = Path(p).resolve().as_posix()
+    if len(s) > 1 and s[1] == ":":
+        s = s[0].lower() + s[2:]
+    return "//" + s.lstrip("/")
 
-    Tools are exposed via HTTP tool server + bash wrapper scripts.
-    Supports session resume via --session-id / --resume.
-    """
 
-    def __init__(self, model: str = "sonnet", effort: str = "high",
-                 max_turns: Optional[int] = None,
-                 max_budget_usd: Optional[float] = None):
-        self.model = model
-        self.effort = effort
-        self.max_turns = max_turns
-        self.max_budget_usd = max_budget_usd
+def new_session_id() -> str:
+    return str(uuid.uuid4())
+
+
+def available(exe: str = "claude") -> bool:
+    return shutil.which(exe) is not None
+
+
+@dataclass
+class ClaudeCode(AgentBackend):
+    model: str = "haiku"
+    exe: str = "claude"
+    effort: Optional[str] = None
+    tools: Sequence[str] = TOOLS
+    sandbox: Sandbox = field(default_factory=LocalSandbox)
+    extra_args: Sequence[str] = ()
+    name: str = "claude_code"
+    # On --resume, total_cost_usd counts the whole session. Remember each
+    # session's last total so every run reports its own cost.
+    _session_cost: dict = field(default_factory=dict, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def _run_cost(self, session_id: Optional[str], total: float) -> float:
+        with self._lock:
+            before = self._session_cost.get(session_id, 0.0)
+            self._session_cost[session_id] = total
+        return max(0.0, total - before)
+
+    def command(self, spec: AgentSpec, system_file: Path) -> list[str]:
+        exe = shutil.which(self.exe) or self.exe
+        cmd = [exe, "-p", "--output-format", "stream-json", "--verbose",
+               "--model", spec.model or self.model, "--strict-mcp-config",
+               "--append-system-prompt-file", str(system_file)]
+        if not self.sandbox.enforced:
+            deny = [f"{t}({rule_path(d)}/**)" for d in spec.readable for t in ("Edit", "Write")]
+            cmd += ["--restricted", "--tools", ",".join(self.tools),
+                    "--permission-mode", "dontAsk", "--permission-prompts", "none",
+                    "--allowedTools", ",".join(self.tools)]
+            if deny:
+                cmd += ["--disallowedTools", ",".join(deny)]
+        else:
+            cmd += ["--permission-mode", "bypassPermissions"]
+        for d in spec.readable:
+            cmd += ["--add-dir", str(Path(d).resolve())]
+        if spec.effort or self.effort:
+            cmd += ["--effort", spec.effort or self.effort]
+        if spec.budget_usd:
+            cmd += ["--max-budget-usd", str(spec.budget_usd)]
+        if spec.session_id and spec.resume:
+            cmd += ["--resume", spec.session_id]
+        elif spec.session_id:
+            cmd += ["--session-id", spec.session_id]
+        return cmd + list(self.extra_args)
 
     def run(self, spec: AgentSpec) -> AgentResult:
-        server = None
-        bin_dir = None
+        t0 = time.monotonic()
+        emit = spec.on_event or (lambda e: None)
+        # A resumed session remembers the tool paths from its first run, so the
+        # tool dir is keyed on the session id, not made fresh per run.
+        td = (Path(tempfile.gettempdir()) / f"gh-tools-{spec.session_id}" if spec.session_id
+              else Path(tempfile.mkdtemp(prefix="gh-tools-")))
+        shutil.rmtree(td, ignore_errors=True)
+        td.mkdir(parents=True)
         try:
-            bin_dir = Path(tempfile.mkdtemp(prefix="claude_tools_"))
-            server = self._start_tool_server(spec)
-            port = server.port if server else None
-            if spec.tools and port is not None:
-                generate_wrappers(spec.tools, bin_dir, port)
-            env = self._build_env(spec, bin_dir, port)
-            cmd = self._build_command(spec)
-            events = self._run_subprocess(cmd, env, spec)
-            return self._parse_result(events)
-        except TimeoutError as e:
-            return AgentResult(success=False, output="", error=str(e))
-        except Exception as e:
-            return AgentResult(success=False, output="", error=str(e))
+            return self._run(spec, td, emit, t0)
         finally:
-            if server:
-                server.stop()
-            if bin_dir:
-                cleanup_wrappers(bin_dir)
+            shutil.rmtree(td, ignore_errors=True)
 
-    def _start_tool_server(self, spec: AgentSpec) -> Optional[ToolServer]:
-        if not spec.tools:
-            return None
-        server = ToolServer(spec.tools)
-        server.start()
-        return server
-
-    def _build_env(self, spec: AgentSpec, bin_dir: Path, port: Optional[int]) -> dict:
-        env = os.environ.copy()
-        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-        if port is not None:
-            env["TOOL_SERVER_PORT"] = str(port)
-        # Ensure tool wrapper scripts use UTF-8 on Windows (default cp1252 crashes
-        # on unicode characters like em dashes or degree symbols in output)
-        if os.name == "nt":
-            env.setdefault("PYTHONIOENCODING", "utf-8")
-        env.update(spec.env)
-        return env
-
-    def _build_prompt(self, spec: AgentSpec) -> str:
-        """Augment the goal with tool documentation."""
-        docs = build_tool_docs(spec.tools)
-        if docs:
-            return spec.goal + "\n\n" + docs
-        return spec.goal
-
-    def _build_command(self, spec: AgentSpec) -> list:
-        model = spec.model or self.model
-        effort = spec.effort or self.effort
-
-        if spec.session_id:
-            # Resuming an existing session
-            prompt = spec.goal  # no tool docs needed on resume
-            cmd = [
-                "claude", "-p", prompt,
-                "--output-format", "stream-json",
-                "--verbose",
-                "--model", model,
-                "--effort", effort,
-                "--resume", spec.session_id,
-            ]
-        else:
-            # New session — assign a session ID for potential future resume
-            prompt = self._build_prompt(spec)
-            session_id = str(uuid.uuid4())
-            cmd = [
-                "claude", "-p", prompt,
-                "--output-format", "stream-json",
-                "--verbose",
-                "--model", model,
-                "--effort", effort,
-                "--session-id", session_id,
-            ]
-
-        max_turns = self.max_turns
-        if max_turns:
-            cmd += ["--max-turns", str(max_turns)]
-
-        # Budget: spec overrides constructor default
-        max_budget = spec.budget_usd if spec.budget_usd is not None else self.max_budget_usd
-        if max_budget:
-            cmd += ["--max-budget-usd", str(max_budget)]
-
-        # Permission rules
-        allow_rules = list(spec.allowed_tools)
-        for tool in spec.tools:
-            allow_rules.append(f"Bash({tool.name}:*)")
-            allow_rules.append(f"Bash({tool.name})")
-        if allow_rules:
-            cmd += ["--allowedTools"] + allow_rules
-
-        # Claude resolves rule conflicts as ``deny > allow``: a broad
-        # ``Read(*)`` deny disables the Read tool entirely even when
-        # specific ``Read(./**)`` allows are present (same for Write/Edit).
-        # When the spec has narrow allows for a tool, drop the broad deny —
-        # the allow patterns themselves act as the boundary in claude.
-        deny_rules = _filter_redundant_broad_denies(
-            list(spec.denied_tools), allow_rules
-        )
-        if deny_rules:
-            cmd += ["--disallowedTools"] + deny_rules
-
-        return cmd
-
-    def _run_subprocess(self, cmd: list, env: dict, spec: AgentSpec) -> List[dict]:
-        """Run subprocess with stream-json, writing events live to workspace.
-
-        Writes:
-          agent_steps.jsonl   — raw events (full metadata, for debugging)
-          agent_summary.jsonl — clean summary (content only, no metadata noise)
-        """
-        jsonl_path = spec.workspace_path / "agent_steps.jsonl"
-        summary_path = spec.workspace_path / "agent_summary.jsonl"
-        deadline = time.monotonic() + spec.timeout if spec.timeout else None
-
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=None,  # inherit — streams to terminal
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=str(spec.workspace_path),
-            env=env,
-        )
-
-        events = []
-        try:
-            with open(jsonl_path, "a", encoding="utf-8") as raw_file, \
-                 open(summary_path, "a", encoding="utf-8") as summary_file:
-                # Write initial prompt — the CLI doesn't emit it
-                actual_prompt = cmd[cmd.index("-p") + 1] if "-p" in cmd else spec.goal
-                prompt_event = {
-                    "type": "user",
-                    "subtype": "initial_prompt",
-                    "message": {"role": "user", "content": actual_prompt},
-                }
-                raw_file.write(json.dumps(prompt_event) + "\n")
-                raw_file.flush()
-                summary_file.write(json.dumps({"role": "user", "content": actual_prompt}) + "\n")
-                summary_file.flush()
-
-                for line in proc.stdout:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-
-                    events.append(event)
-                    raw_file.write(json.dumps(event) + "\n")
-                    raw_file.flush()
-
-                    for summary_line in _summarize_event(event):
-                        summary_file.write(json.dumps(summary_line) + "\n")
-                    summary_file.flush()
-
-                    if spec.on_event:
-                        try:
-                            spec.on_event(event)
-                        except Exception:
-                            pass
-
-                    if deadline and time.monotonic() > deadline:
-                        proc.kill()
-                        raise TimeoutError(f"Agent timed out after {spec.timeout}s")
-
-            proc.wait()
-        except TimeoutError:
-            raise
-        except Exception:
-            proc.kill()
-            proc.wait()
-            raise
-
-        if proc.returncode != 0 and not events:
-            raise RuntimeError(f"claude exited with code {proc.returncode}")
-
-        return events
-
-    def _parse_result(self, events: List[dict]) -> AgentResult:
-        """Parse stream-json events into AgentResult."""
-        # Find the result event
-        data = None
-        for event in reversed(events):
-            if event.get("type") == "result":
-                data = event
-                break
-
-        if data is None:
-            combined = " ".join(
-                event.get("result", event.get("content", ""))
-                for event in events if isinstance(event, dict)
-            )
-            return AgentResult(
-                success=True,
-                output=combined.strip(),
-                steps=_extract_steps(events),
-            )
-
-        is_error = data.get("is_error", False)
-        result_text = data.get("result", "")
-
+    def _run(self, spec: AgentSpec, td: Path, emit, t0: float) -> AgentResult:
+        with Mailbox(td, spec.tools, on_call=lambda *a: emit(_tool_event(*a))) as box:
+            # A file, not an argument: npm's claude.cmd shim cuts multi-line argv at the first newline.
+            system = td / "system.md"
+            system.write_text(_system_prompt(spec, box if spec.tools else None), encoding="utf-8")
+            proc = self.sandbox.start(SandboxSpec(
+                cmd=self.command(spec, system), workdir=Path(spec.workspace),
+                readable=spec.readable, env=dict(spec.env), stdin=spec.goal,
+                timeout_s=spec.timeout_s))
+            final: dict = {}
+            run_cost = 0.0
+            session_id = spec.session_id
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    raw = json.loads(line)
+                except json.JSONDecodeError:
+                    emit(AgentEvent("text", {"text": line}, raw={"line": line}))
+                    continue
+                session_id = raw.get("session_id") or session_id
+                for ev in normalize(raw):
+                    if ev.kind == "result":
+                        ev = dataclasses.replace(ev, cost_usd=self._run_cost(session_id, ev.cost_usd))
+                        run_cost = ev.cost_usd
+                    emit(ev)
+                if raw.get("type") == "result":
+                    final = raw
+            rc = proc.wait()
+        seconds = time.monotonic() - t0
+        if not final:
+            err = "timeout" if getattr(proc, "timed_out", False) else f"exit {rc}"
+            tail = getattr(proc, "stderr_text", lambda: "")()[-2000:]
+            return AgentResult(ok=False, error=f"{err}: {tail}".strip(), session_id=session_id,
+                               seconds=seconds)
+        ok = final.get("subtype") == "success" and not final.get("is_error")
         return AgentResult(
-            success=not is_error,
-            output=result_text,
-            session_id=data.get("session_id"),
-            cost=data.get("total_cost_usd", 0.0),
-            turns=data.get("num_turns", 0),
-            duration_ms=data.get("duration_ms", 0),
-            error=result_text if is_error else None,
-            steps=_extract_steps(events),
-        )
+            ok=ok, text=final.get("result", "") or "", session_id=final.get("session_id", session_id),
+            error="" if ok else str(final.get("subtype") or final.get("result")),
+            cost_usd=run_cost, turns=int(final.get("num_turns") or 0),
+            seconds=seconds, usage=final.get("usage") or {})
 
 
-def _filter_redundant_broad_denies(deny_rules: List[str], allow_rules: List[str]) -> List[str]:
-    """Strip broad ``Tool(*)`` denies when narrow ``Tool(<pattern>)`` allows
-    exist for the same tool. Claude treats deny as higher precedence than
-    allow, so a broad deny would shadow the narrow allow and disable the
-    tool entirely. The narrow allow is itself the boundary — paths not
-    matching it are already denied by default.
-    """
-    def _tool_name(rule: str) -> Optional[str]:
-        if "(" in rule and rule.endswith(")"):
-            return rule.split("(", 1)[0]
-        return None
-
-    def _is_broad(rule: str) -> bool:
-        return rule.endswith("(*)")
-
-    narrow_allow_tools = {
-        _tool_name(r) for r in allow_rules
-        if _tool_name(r) and not _is_broad(r)
-    }
-    return [r for r in deny_rules
-            if not (_is_broad(r) and _tool_name(r) in narrow_allow_tools)]
+def _system_prompt(spec: AgentSpec, box: Optional[Mailbox]) -> str:
+    parts = [f"Your workspace is {Path(spec.workspace).resolve()}. Write files only there."]
+    if spec.readable:
+        parts.append("You may read, never write: " + ", ".join(str(Path(p).resolve()) for p in spec.readable))
+    if box is not None:
+        parts.append(box.docs())
+    return "\n\n".join(parts)
 
 
-# --- Event parsing (module-level, reusable) ---
+def _tool_event(tool: str, args: list, out: dict, seconds: float) -> AgentEvent:
+    return AgentEvent("gh_tool", {"tool": tool, "args": args, "ok": out.get("ok"),
+                                  "text": out.get("text", "")[:4000], "seconds": round(seconds, 2)})
 
-def _summarize_event(event: dict) -> List[dict]:
-    """Convert a raw stream-json event into clean summary lines.
 
-    Strips token counts, UUIDs, signatures, cache info — keeps only
-    the content the model produced or received.
-    """
-    event_type = event.get("type")
-
-    if event_type == "assistant":
-        lines = []
-        for block in event.get("message", {}).get("content", []):
-            block_type = block.get("type")
-            if block_type == "thinking":
-                lines.append({"role": "assistant", "type": "thinking", "content": block.get("thinking", "")})
-            elif block_type == "text":
-                text = block.get("text", "")
-                if text.strip():
-                    lines.append({"role": "assistant", "type": "text", "content": text})
-            elif block_type == "tool_use":
-                lines.append({
-                    "role": "assistant",
-                    "type": "tool_use",
-                    "tool": block.get("name", "unknown"),
-                    "input": block.get("input", {}),
-                })
-        return lines
-
-    if event_type == "user":
-        lines = []
-        content = event.get("message", {}).get("content", "")
-        if isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict) and block.get("type") == "tool_result":
-                    lines.append({
-                        "role": "tool_result",
-                        "tool_use_id": block.get("tool_use_id"),
-                        "content": block.get("content", ""),
-                    })
-        elif isinstance(content, str) and content.strip():
-            lines.append({"role": "tool_result", "content": content})
-        return lines
-
-    if event_type == "result":
-        return [{
-            "role": "result",
-            "subtype": event.get("subtype", ""),
-            "duration_ms": event.get("duration_ms"),
-            "cost_usd": event.get("total_cost_usd"),
-            "turns": event.get("num_turns"),
-            "session_id": event.get("session_id"),
-        }]
-
+def normalize(raw: dict) -> list[AgentEvent]:
+    t = raw.get("type")
+    if t == "assistant":
+        out = []
+        for c in raw.get("message", {}).get("content", []) or []:
+            if c.get("type") == "text":
+                out.append(AgentEvent("text", {"text": c.get("text", "")}, raw=raw))
+            elif c.get("type") == "tool_use":
+                out.append(AgentEvent("tool_call", {"id": c.get("id"), "name": c.get("name"),
+                                                     "input": c.get("input")}, raw=raw))
+            elif c.get("type") == "thinking":
+                out.append(AgentEvent("thinking", {"text": c.get("thinking", "")}, raw=raw))
+        return out
+    if t == "user":
+        content = raw.get("message", {}).get("content", [])
+        out = []
+        for c in content if isinstance(content, list) else []:
+            if c.get("type") == "tool_result":
+                body = c.get("content")
+                if isinstance(body, list):
+                    body = "\n".join(b.get("text", "") for b in body if isinstance(b, dict))
+                out.append(AgentEvent("tool_result", {"id": c.get("tool_use_id"),
+                                                       "error": bool(c.get("is_error")),
+                                                       "text": str(body)[:4000]}, raw=raw))
+        return out
+    if t == "result":
+        return [AgentEvent("result", {"ok": raw.get("subtype") == "success" and not raw.get("is_error"),
+                                      "text": raw.get("result", ""), "turns": raw.get("num_turns"),
+                                      "usage": raw.get("usage")},
+                           cost_usd=float(raw.get("total_cost_usd") or 0.0), raw=raw)]
+    if t == "system" and raw.get("subtype") == "init":
+        return [AgentEvent("start", {"model": raw.get("model"), "session_id": raw.get("session_id"),
+                                     "tools": raw.get("tools")}, raw=raw)]
     return []
-
-
-def _extract_steps(events: List[dict]) -> List[dict]:
-    """Extract compact step summaries from stream-json events.
-
-    Walks events correlating tool_use blocks with their results.
-    """
-    MAX_TEXT = 500
-    steps = []
-    pending_tools: Dict[str, int] = {}
-
-    for event in events:
-        event_type = event.get("type")
-
-        if event_type == "assistant":
-            for block in event.get("message", {}).get("content", []):
-                block_type = block.get("type")
-
-                if block_type == "text":
-                    text = block.get("text", "")
-                    if text.strip():
-                        steps.append({
-                            "type": "text",
-                            "text": text[:MAX_TEXT] + ("..." if len(text) > MAX_TEXT else ""),
-                        })
-
-                elif block_type == "tool_use":
-                    tool_input = block.get("input", {})
-                    compact_input = {
-                        k: (v[:MAX_TEXT] + "..." if isinstance(v, str) and len(v) > MAX_TEXT else v)
-                        for k, v in tool_input.items()
-                    }
-                    step = {
-                        "type": "tool_use",
-                        "tool": block.get("name", "unknown"),
-                        "input": compact_input,
-                    }
-                    steps.append(step)
-                    tool_use_id = block.get("id")
-                    if tool_use_id:
-                        pending_tools[tool_use_id] = len(steps) - 1
-
-        elif event_type == "tool":
-            tool_use_id = event.get("tool_use_id")
-            content = event.get("content", "")
-            truncated = (content[:MAX_TEXT] + "...") if isinstance(content, str) and len(content) > MAX_TEXT else str(content)[:MAX_TEXT]
-
-            if tool_use_id and tool_use_id in pending_tools:
-                idx = pending_tools.pop(tool_use_id)
-                steps[idx]["output"] = truncated
-            else:
-                steps.append({"type": "tool_result", "output": truncated})
-
-    return steps

@@ -1,0 +1,64 @@
+"""The local process: no isolation of its own. Backends add their CLI's permission rules."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import threading
+from typing import IO
+
+from groundhog.base.sandbox import Sandbox, SandboxProcess, SandboxSpec
+from groundhog.core.util import group_kwargs, kill_tree
+
+
+class _Proc(SandboxProcess):
+    def __init__(self, p: subprocess.Popen, spec: SandboxSpec):
+        self._p = p
+        self.stdout: IO[str] = p.stdout
+        self.timed_out = False
+        self._err: list[str] = []
+        threading.Thread(target=lambda: self._err.extend(p.stderr), daemon=True).start()
+        if spec.stdin:
+            threading.Thread(target=self._feed, args=(spec.stdin,), daemon=True).start()
+        else:
+            p.stdin.close()
+        if spec.timeout_s:
+            self._timer = threading.Timer(spec.timeout_s, self._timeout)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _feed(self, text: str) -> None:
+        try:
+            self._p.stdin.write(text)
+            self._p.stdin.close()
+        except OSError:
+            pass
+
+    def _timeout(self) -> None:
+        self.timed_out = True
+        self.kill()
+
+    def wait(self) -> int:
+        rc = self._p.wait()
+        if getattr(self, "_timer", None):
+            self._timer.cancel()
+        return rc
+
+    def stderr_text(self) -> str:
+        return "".join(self._err)
+
+    def kill(self) -> None:
+        if self._p.poll() is None:
+            kill_tree(self._p)
+
+
+class LocalSandbox(Sandbox):
+    name = "local"
+    enforced = False
+
+    def start(self, spec: SandboxSpec) -> SandboxProcess:
+        p = subprocess.Popen(
+            list(spec.cmd), cwd=str(spec.workdir), env={**os.environ, **spec.env},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", bufsize=1, **group_kwargs())
+        return _Proc(p, spec)
