@@ -14,9 +14,12 @@ from groundhog.core.evaluate import InProcessRunner
 
 
 def load_task(path: str, attr: str):
-    spec = importlib.util.spec_from_file_location("groundhog_task", path)
+    # The file's own name: a process pool in the task pickles its functions by
+    # module name, and a spawned child imports that name again from sys.path.
+    name = Path(path).stem
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
-    sys.modules["groundhog_task"] = module
+    sys.modules[name] = module
     sys.path.insert(0, str(Path(path).parent))
     spec.loader.exec_module(module)
     return getattr(module, attr)

@@ -57,6 +57,40 @@ def test_subprocess_runner_timeout(task, tmp_path):
     assert out[0].errors[0].startswith("timeout")
 
 
+POOL_TASK = '''\
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+from groundhog.base.task import Data, Split, Stage, Task
+
+DATA = Path(__file__).resolve().parent / "data"
+
+
+def square(x):
+    return x * x
+
+
+def pooled(candidate, ctx):
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        return {"sum": sum(pool.map(square, range(5)))}
+
+
+task = Task(name="pool", context="", candidate=["solution.py"],
+            data=Data(splits=[Split("train", [DATA / "train.txt"])], root=DATA),
+            stages=[Stage("pooled", pooled, split="train")], source=Path(__file__))
+'''
+
+
+def test_subprocess_runner_lets_a_stage_use_a_process_pool(tmp_path):
+    from conftest import load_module, write_task
+    path = write_task(tmp_path / "pooltask")
+    path.write_text(POOL_TASK, encoding="utf-8")
+    task = load_module(path).task
+    out = run_ladder(task, candidate(tmp_path, "VALUE = 1\n"), through="pooled", runner=SubprocessRunner())
+    assert out[0].ok, out[0].errors
+    assert out[0].readings["sum"].value == 30
+
+
 def test_only_candidate_files_reach_the_stage(task, tmp_path):
     cand = candidate(tmp_path, "VALUE = 1\n", **{"notes.txt": "n", "sub/extra.py": "x = 1",
                                                 ".attempt/ledger.jsonl": "{}"})
