@@ -61,15 +61,24 @@ def test_failed_attempts_cannot_lead(run):
     assert run.views().best("val")[0].id == good.id
 
 
-def test_no_scorer_and_no_scores(run):
+def test_no_scores_means_no_best(run):
+    make_attempt(run)
+    assert run.views().best("val") is None
+
+
+def test_default_scorer_is_pass_and_ties_go_to_the_newest(run):
+    from groundhog.base.task import Stage
     a = make_attempt(run)
-    views = run.views()
-    assert views.best("val") is None
+    b = make_attempt(run)
+    c = make_attempt(run)
     add(run, a.id, {"x": 1}, stage="smoke")
-    with pytest.raises(ValueError):
-        Views(dataclasses.replace(run.task, stages=[dataclasses.replace(s, scorer=None)
-                                                    for s in run.task.stages]),
-              run.history, run.store).scores("smoke")
+    add(run, b.id, {"x": 1}, stage="smoke")
+    add(run, c.id, {}, stage="smoke", errors=["crashed"])
+    plain = dataclasses.replace(run.task, stages=[Stage(s.name, s.fn, split=s.split)
+                                                  for s in run.task.stages])
+    views = Views(plain, run.history, run.store)
+    assert {k: v.score for k, v in views.scores("smoke").items()} == {a.id: 1.0, b.id: 1.0}
+    assert [x.id for x, _ in views.ranking("smoke")] == [b.id, a.id]
 
 
 def test_tuple_scores(run):

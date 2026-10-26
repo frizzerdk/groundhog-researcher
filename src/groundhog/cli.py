@@ -97,7 +97,7 @@ def cmd_eval(run: Run, args) -> None:
     for m in ms:
         vals = ", ".join(f"{k}={v}" for k, v in m.values().items())
         stage = run.task.stage(m.stage)
-        score = stage.scorer(m.values()) if m.ok and stage.scorer else None
+        score = stage.scorer(m.values()) if m.ok else None
         state = "sealed" if m.sealed else ("ok" if m.ok else "FAILED: " + m.errors[0][:300])
         print(f"{m.id} [{m.stage}] {state} score={score_text(score)} | {vals}")
 

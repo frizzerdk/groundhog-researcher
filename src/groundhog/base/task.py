@@ -2,7 +2,9 @@
 
 The evaluation function is a ladder of stages, cheap to expensive. Each stage
 reads one named data split, gives labeled and typed readings (never a score),
-and carries a default scorer that is applied read-side.
+and carries a default scorer that is applied read-side. A stage without its
+own scorer scores pass = 1.0; a failed measurement gets no score and ranks
+below every scored one.
 """
 
 from __future__ import annotations
@@ -13,6 +15,10 @@ from typing import Any, Callable, Mapping, Optional, Sequence, Union
 
 Score = Union[float, tuple]
 Scorer = Callable[[Mapping[str, Any]], Optional[Score]]
+
+
+def passed(readings: Mapping[str, Any]) -> Score:
+    return 1.0
 
 
 @dataclass(frozen=True)
@@ -88,7 +94,7 @@ class Stage:
     name: str
     fn: StageFn
     split: Optional[str] = None
-    scorer: Optional[Scorer] = None
+    scorer: Scorer = passed
     outputs: Mapping[str, Output] = field(default_factory=dict)
     settings: Mapping[str, Any] = field(default_factory=dict)
     helpers: Sequence[Path] = ()

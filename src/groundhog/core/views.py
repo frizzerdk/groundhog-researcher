@@ -87,8 +87,6 @@ class Views:
     def scores(self, stage: str, scorer: Optional[Scorer] = None,
                protocol: Optional[Protocol] = None) -> dict[str, ScoreStat]:
         scorer = scorer or self.task.stage(stage).scorer
-        if scorer is None:
-            raise ValueError(f"stage {stage!r} has no default scorer; pass one")
         by_attempt: dict[str, list[tuple[Score, str]]] = {}
         for m in self.comparable(stage, protocol):
             if not m.ok:
@@ -108,7 +106,7 @@ class Views:
                 protocol: Optional[Protocol] = None) -> list[tuple[Attempt, ScoreStat]]:
         scores = self.scores(stage, scorer, protocol)
         rows = [(a, scores[a.id]) for a in self.history if a.id in scores and self.can_lead(a)]
-        rows.sort(key=lambda r: r[1].score, reverse=True)
+        rows.sort(key=lambda r: (r[1].score, r[0].seq), reverse=True)
         return rows
 
     def best(self, stage: str, scorer: Optional[Scorer] = None,

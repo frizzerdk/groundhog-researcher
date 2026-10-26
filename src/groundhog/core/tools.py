@@ -28,7 +28,7 @@ def outcomes_text(run: "Run", outcomes) -> str:
             if len(o.errors) > 1:
                 lines.append(o.errors[1][-1500:])
         else:
-            score = stage.scorer(dict((k, r.value) for k, r in o.readings.items())) if stage.scorer else None
+            score = stage.scorer(dict((k, r.value) for k, r in o.readings.items()))
             lines.append(f"[{o.stage}] score={score_text(score)} | {vals} | {o.seconds:.1f}s")
     return "\n".join(lines) or "(no stages ran)"
 
