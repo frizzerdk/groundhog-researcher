@@ -102,3 +102,15 @@ def test_settings_fingerprint_and_directory_hash(tmp_path):
     (d / "sub" / "y.txt").write_text("2", encoding="utf-8")
     assert paths_hash([d]) != h1
     assert paths_hash([tmp_path / "missing"]) == paths_hash([tmp_path / "missing"])
+
+
+def test_file_hash_sees_a_same_size_rewrite_in_one_tick(tmp_path):
+    import os
+    from groundhog.core.fingerprint import file_hash
+    f = tmp_path / "a.txt"
+    f.write_text("aaaa", encoding="utf-8")
+    st = f.stat()
+    first = file_hash(f)
+    f.write_text("bbbb", encoding="utf-8")
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert file_hash(f) != first

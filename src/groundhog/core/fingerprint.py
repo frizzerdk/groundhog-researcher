@@ -8,6 +8,7 @@ import inspect
 import json
 import platform
 import sys
+import time
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -28,13 +29,17 @@ def canonical(obj: Any) -> bytes:
 def file_hash(path: Path) -> str:
     st = path.stat()
     key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
-    if key not in _FILE_CACHE:
-        h = hashlib.sha256()
-        with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
+    if key in _FILE_CACHE:
+        return _FILE_CACHE[key]
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    # A rewrite of the same size within one mtime tick keeps the key, so a
+    # file changed in the last moments is not cached (git's "racily clean" rule).
+    if time.time_ns() - st.st_mtime_ns > 2_000_000_000:
         _FILE_CACHE[key] = h.hexdigest()[:16]
-    return _FILE_CACHE[key]
+    return h.hexdigest()[:16]
 
 
 def paths_hash(paths: Iterable[Path]) -> str:
