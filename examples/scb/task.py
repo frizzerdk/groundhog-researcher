@@ -1,9 +1,9 @@
 """SlopCodeBench harness optimization: make Claude Haiku a better long-horizon coder.
 
 The candidate is a Claude Code harness: the files under `harness/` (CLAUDE.md,
-skills/, agents/, commands/, settings.json). SCB copies them into the agent's
-~/.claude in each container (see gh_slop.py). The agent and the model stay
-fixed; only the harness changes.
+skills/, agents/, commands/, settings.json). localscb.py copies them into the
+`.claude/` dir of each problem's work dir, as project config. The agent and the
+model stay fixed; only the harness changes.
 
 Data: the 36 SCB problems, frozen into train / dev / test (12 each, 4 per
 difficulty; see split.py). Test is sealed.
@@ -17,11 +17,14 @@ Ladder (cheap -> expensive):
   test    test problems, every checkpoint. Sealed.
 
 Fitness: a gate, then a ranking. The gate fails a stage when a problem did not
-run to the end (crash, step limit, harness error). The ranking is
+run to the end (crash, timeout, missing checkpoint). A checkpoint that hits the
+step limit is counted (step_limit), not a gate failure. The ranking is
 lexicographic: solved checkpoints first, then mean pass rate, then lower cost.
 
-SCB needs Linux (Docker). $GH_SCB_CMD is the command prefix that runs
-gh_slop.py there; the default runs it on this host:
+localscb.py replays SCB on this host without Docker: `claude -p` in a local work
+dir with Claude's own permission sandbox, then the hidden tests with pytest.
+host_skip.json lists what this host cannot run: problems whose reference solution
+fails here, and single tests it fails (dropped from the totals).
 
     python task.py freeze            # baseline run on train; the frozen start
     python task.py calibrate 3       # baseline on dev 3 times: the noise floor
@@ -31,16 +34,14 @@ gh_slop.py there; the default runs it on this host:
 import json
 import math
 import os
-import shlex
 import shutil
 import statistics
-import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import yaml
-
+import localscb
 from groundhog.base.task import Data, Output, Split, Stage, StageFailed, Task
 
 HERE = Path(__file__).resolve().parent
@@ -49,8 +50,8 @@ RUNS = HERE / ".runs"
 FROZEN = HERE / ".frozen"
 SHORT = 3
 FROZEN_AT = 2
-WORKERS = int(os.environ.get("GH_SCB_WORKERS", "3"))
-MODEL = {"provider": "claude_code_oauth", "name": "haiku-5.5"}
+WORKERS = int(os.environ.get("GH_SCB_WORKERS", "4"))
+FINISHED = {"success", "error_max_turns"}
 
 CONTEXT = """\
 SlopCodeBench (SCB) gives a coding agent a program spec in checkpoints. Each
@@ -60,76 +61,42 @@ ones). Agents degrade as the code grows: they patch, duplicate, and break old
 behavior.
 
 You optimize the harness of the agent: Claude Code driving Claude Haiku. The
-harness is the files under `harness/`, copied into the agent's ~/.claude:
+harness is the files under `harness/`, copied into the `.claude/` dir of the
+agent's work dir (project config; the agent cannot edit it):
 - `harness/CLAUDE.md`        memory: instructions read at every session start
 - `harness/skills/<name>/SKILL.md`, `harness/agents/<name>.md`, `harness/commands/<name>.md`
-- `harness/settings.json`    hooks, permissions, env (SCB's auth and limits override yours)
+- `harness/settings.json`    hooks, env (the runner's permission flags override yours)
 The model, the CLI version, the prompt and the step limit (100 per checkpoint) are fixed.
 
-The agent works in /workspace on Linux with Python 3.12; it cannot see the tests.
+The agent works in its own work dir (Windows host, Python 3.12, uv); it cannot see the tests.
 Good harnesses make the agent: read the spec fully, plan for later extension,
 test its own code against the spec's examples, keep old behavior working, and stop
 when done. Bad harnesses waste the step limit or bloat the context.
 
 Score: checkpoints solved (all tests pass), then mean pass rate, then lower cost.
-A harness that makes any problem crash or not finish fails the stage.
+A harness that makes any problem crash or time out fails the stage.
 """
 
 
 # -- running SCB -----------------------------------------------------------------
 
-def scb(args: list[str], harness: Path | None, env: dict, timeout_s: float) -> None:
-    prefix = shlex.split(os.environ.get("GH_SCB_CMD", f"{shlex.quote(sys.executable)} {HERE / 'gh_slop.py'}"))
-    env = {**os.environ, **env}
-    if harness is not None:
-        env["GH_CLAUDE_HOME_TEMPLATE"] = str(harness)
-    p = subprocess.run(prefix + args, env=env, cwd=HERE, timeout=timeout_s,
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if p.returncode != 0:
-        raise StageFailed(f"slop-code exit {p.returncode}: {(p.stderr or p.stdout)[-1500:]}")
-
-
-def problems_view(names: list[str], dest: Path, upto: int | None) -> Path:
-    """A problems dir holding `names`, each cut to its first `upto` checkpoints."""
-    src = Path(os.environ.get("SCBENCH_PROBLEMS_PATH") or Path("~/.cache/scbench/problems").expanduser())
-    for n in names:
-        shutil.copytree(src / n, dest / n, dirs_exist_ok=True)
-        if upto is None:
-            continue
-        cfg = yaml.safe_load((dest / n / "config.yaml").read_text(encoding="utf-8"))
-        keep = sorted(cfg["checkpoints"], key=lambda k: cfg["checkpoints"][k]["order"])[:upto]
-        cfg["checkpoints"] = {k: cfg["checkpoints"][k] for k in keep}
-        (dest / n / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
-    return dest
-
-
-def run_config(names: list[str], out: Path) -> Path:
-    cfg = {"agent": str(HERE / "configs" / "agents" / "claude_code-gh.yaml"),
-           "environment": "docker-python3.12-uv", "prompt": "just-solve", "model": MODEL,
-           "thinking": "none", "pass_policy": "all-cases", "problems": names,
-           "save_dir": str(out.parent), "save_template": out.name}
-    p = out.parent / f"{out.name}.yaml"
-    p.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
-    return p
-
-
-def rows(out: Path) -> list[dict]:
-    p = out / "checkpoint_results.jsonl"
-    if not p.exists():
-        raise StageFailed(f"no checkpoint_results.jsonl in {out}")
-    return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+def host_ok(names: list[str]) -> list[str]:
+    """Drop the problems whose own reference solution fails on this host (see host_skip.json)."""
+    return [n for n in names if n not in localscb.HOST["problems"]]
 
 
 def readings(rs: list[dict], names: list[str], expect: dict[str, int]) -> dict:
     by = {n: [r for r in rs if r["problem"] == n] for n in names}
-    missing = [n for n in names if len(by[n]) < expect[n] or any(r.get("state") != "ran" for r in by[n])]
-    solved = sum(r.get("pass_rate", 0) >= 1.0 for r in rs)
+    missing = [n for n in names if len(by[n]) < expect[n]
+               or any(r.get("state") != "ran" or r.get("agent_status") not in FINISHED for r in by[n])]
     out = {
-        "solved": solved, "checkpoints": len(rs),
+        "solved": sum(r.get("total", 0) > 0 and r.get("pass_rate", 0) >= 1.0 for r in rs),
+        "checkpoints": len(rs),
         "pass_rate": statistics.fmean(r.get("pass_rate", 0) for r in rs) if rs else 0.0,
         "core_pass_rate": statistics.fmean(r.get("core_pass_rate", 0) for r in rs) if rs else 0.0,
-        "iso_solved": sum(r.get("checkpoint_pass_rate", 0) >= 1.0 for r in rs),
+        "iso_solved": sum(r.get("total", 0) > 0 and r.get("checkpoint_pass_rate", 0) >= 1.0 for r in rs),
         "cost_usd": sum(r.get("cost", 0) for r in rs), "steps": sum(r.get("steps", 0) for r in rs),
+        "step_limit": sum(r.get("agent_status") == "error_max_turns" for r in rs),
         "per_problem": {n: [round(r.get("pass_rate", 0), 4) for r in sorted(by[n], key=lambda r: r["idx"])]
                         for n in names},
         "unfinished": ", ".join(missing),
@@ -139,54 +106,57 @@ def readings(rs: list[dict], names: list[str], expect: dict[str, int]) -> dict:
     return out
 
 
-def checkpoint_counts(problems: Path, names: list[str]) -> dict[str, int]:
-    return {n: len(yaml.safe_load((problems / n / "config.yaml").read_text(encoding="utf-8"))["checkpoints"])
-            for n in names}
+def expected(names: list[str], upto: int | None) -> dict[str, int]:
+    return {n: min(upto or 99, len(localscb.checkpoints(localscb.config(n)))) for n in names}
 
 
-def full_run(split: str, upto: int | None, harness: Path | None, tag: str, timeout_s: float) -> dict:
-    names = SPLITS[split]
+def full_run(split: str, upto: int | None, harness: Path | None, tag: str) -> dict:
+    names = host_ok(SPLITS[split])
     out = RUNS / f"{tag}-{time.strftime('%Y%m%dT%H%M%S')}"
-    problems = problems_view(names, out.with_name(out.name + "-problems"), upto)
-    cfg = run_config(names, out)
-    scb(["run", "--config", str(cfg), "--num-workers", str(WORKERS)], harness,
-        {"SCBENCH_PROBLEMS_PATH": str(problems)}, timeout_s)
-    return readings(rows(out), names, checkpoint_counts(problems, names))
+    rs = localscb.run(names, harness, out, WORKERS, upto, log=log_to(out))
+    return readings(rs, names, expected(names, upto))
 
 
-def frozen_run(harness: Path, timeout_s: float) -> dict:
+def frozen_start(n: str) -> Path:
+    return FROZEN / "run" / n / localscb.checkpoints(localscb.config(n))[FROZEN_AT - 1] / "snapshot"
+
+
+def frozen_run(harness: Path) -> dict:
     if not (FROZEN / "run").exists():
         raise StageFailed("no frozen baseline; run `python task.py freeze` first")
-    names = SPLITS["train"]
+    names = host_ok(SPLITS["train"])
     out = RUNS / f"frozen-{time.strftime('%Y%m%dT%H%M%S')}"
-    shutil.copytree(FROZEN / "run", out)
-    for n in names:
-        for cp in (out / n).glob("checkpoint_*"):
-            if int(cp.name.rsplit("_", 1)[1]) > FROZEN_AT:
-                shutil.rmtree(cp)
-    problems = problems_view(names, out.with_name(out.name + "-problems"), FROZEN_AT + 1)
-    scb(["run", "--resume", str(out), "--num-workers", str(WORKERS)], harness,
-        {"SCBENCH_PROBLEMS_PATH": str(problems)}, timeout_s)
-    new = [r for r in rows(out) if r["idx"] == FROZEN_AT + 1]
-    return readings(new, names, {n: 1 for n in names})
+    rs = localscb.run(names, harness, out, WORKERS, FROZEN_AT + 1, {n: frozen_start(n) for n in names},
+                      first=FROZEN_AT + 1, log=log_to(out))
+    return readings(rs, names, {n: 1 for n in names})
+
+
+def log_to(out: Path):
+    out.mkdir(parents=True, exist_ok=True)
+
+    def log(line: str) -> None:
+        with open(out / "progress.log", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+        print(line, flush=True)
+    return log
 
 
 # -- stages ----------------------------------------------------------------------
 
 def frozen(candidate: Path, ctx):
-    return frozen_run(candidate / "harness", ctx.stage.timeout_s)
+    return frozen_run(candidate / "harness")
 
 
 def short(candidate: Path, ctx):
-    return full_run("train", SHORT, candidate / "harness", "short", ctx.stage.timeout_s)
+    return full_run("train", SHORT, candidate / "harness", "short")
 
 
 def dev(candidate: Path, ctx):
-    return full_run("dev", None, candidate / "harness", "dev", ctx.stage.timeout_s)
+    return full_run("dev", None, candidate / "harness", "dev")
 
 
 def test(candidate: Path, ctx):
-    return full_run("test", None, candidate / "harness", "test", ctx.stage.timeout_s)
+    return full_run("test", None, candidate / "harness", "test")
 
 
 def rank(r: dict) -> float:
@@ -195,10 +165,9 @@ def rank(r: dict) -> float:
     return r["solved"] + 0.999 * r["pass_rate"] - min(r["cost_usd"], 999.0) * 1e-6
 
 
-# The protocol fingerprint covers the harness hook, the split and the pinned
-# agent and model configs: a change to any of them is a new protocol.
-HELPERS = [HERE / "gh_slop.py", HERE / "splits.json", HERE / "configs" / "agents" / "claude_code-gh.yaml",
-           HERE / "configs" / "models" / "haiku-5.5.yaml"]
+# The protocol fingerprint covers the runner (agent flags, prompt, grading), the
+# split and the host skip list: a change to any of them is a new protocol.
+HELPERS = [HERE / "localscb.py", HERE / "splits.json", HERE / "host_skip.json"]
 
 OUT = {"solved": Output("checkpoints with every test passing", "count"),
        "pass_rate": Output("mean test pass rate per checkpoint", "fraction"),
@@ -206,6 +175,7 @@ OUT = {"solved": Output("checkpoints with every test passing", "count"),
        "iso_solved": Output("checkpoints solved, ignoring regression tests", "count"),
        "cost_usd": Output("API-equivalent agent cost", "USD"),
        "steps": Output("agent steps", "count"),
+       "step_limit": Output("checkpoints that hit the step limit", "count"),
        "per_problem": Output("pass rate per checkpoint, per problem", "", "json")}
 
 SEED_CLAUDE_MD = "# Harness\n\nNo extra instructions yet: this is the SCB baseline.\n"
@@ -248,19 +218,24 @@ def freeze() -> None:
     """Run the baseline harness on train once; its first checkpoints are the frozen start."""
     if (FROZEN / "run").exists():
         raise SystemExit(f"{FROZEN / 'run'} exists; the frozen start never changes")
-    names = SPLITS["train"]
+    names = host_ok(SPLITS["train"])
     out = RUNS / f"freeze-{time.strftime('%Y%m%dT%H%M%S')}"
-    problems = problems_view(names, out.with_name(out.name + "-problems"), FROZEN_AT)
-    scb(["run", "--config", str(run_config(names, out)), "--num-workers", str(WORKERS)],
-        baseline_dir(), {"SCBENCH_PROBLEMS_PATH": str(problems)}, 6 * 3600)
-    print(json.dumps(readings(rows(out), names, checkpoint_counts(problems, names)), indent=1))
+    rs = localscb.run(names, baseline_dir(), out, WORKERS, FROZEN_AT, log=log_to(out))
+    print(json.dumps(readings(rs, names, expected(names, FROZEN_AT)), indent=1))
     FROZEN.mkdir(exist_ok=True)
     shutil.copytree(out, FROZEN / "run")
 
 
 def calibrate(k: int) -> None:
-    """Run the baseline harness on dev k times; the spread is the noise floor for selection."""
-    results = [full_run("dev", None, baseline_dir(), f"calibrate{i}", 12 * 3600) for i in range(k)]
+    """Run the baseline harness on dev k times, side by side; the spread is the noise floor."""
+    def one(i: int) -> dict:
+        try:
+            return full_run("dev", None, baseline_dir(), f"calibrate{i}")
+        except StageFailed as e:
+            return {**e.readings, "failed": e.reason}
+
+    with ThreadPoolExecutor(max_workers=k) as pool:
+        results = list(pool.map(one, range(k)))
     scores = [rank(r) for r in results]
     report = {"runs": results, "scores": scores, "mean": statistics.fmean(scores),
               "sd": statistics.stdev(scores) if k > 1 else math.nan}
