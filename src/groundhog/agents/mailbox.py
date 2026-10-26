@@ -121,7 +121,8 @@ class Mailbox:
         os.replace(tmp, self.box / f"resp-{rid}.json")
 
     def docs(self) -> str:
-        lines = [f"Run tools with your shell: {self.command()} <tool> [args]"]
+        lines = [f"Run tools with your shell: {self.command()} <tool> [args]",
+                 "A tool call can take many minutes: give that shell call your longest timeout."]
         for t in self.tools.values():
             lines.append(f"- {t.usage or t.name}: {t.description}")
         return "\n".join(lines)

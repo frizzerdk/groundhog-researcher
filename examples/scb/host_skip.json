@@ -1,0 +1,103 @@
+{
+ "problems": {
+  "dag_execution": "reference: 10/33 | 0/8 | 1/10",
+  "dynamic_buffer": "reference: 30/30 | 18/20 | 0/54 | 26/68",
+  "execution_server": "reference: 31/45 | 11/13 | 39/43 | 12/48 | 25/36 | 66/70",
+  "file_merger": "reference: 46/46 | 40/40 | 4/18 | 40/43",
+  "pwd_manager": "reference: 0/0 (no test results: module>",
+  "recli": "reference: 34/34 | 28/37 | 34/34 | 27/28 | 17/18 | 14/33 | 28/30 | 33/41",
+  "test_translator": "reference: 77/102 | 342/507 | 94/94 | 230/318 | 415/561 | 29/208 | 109/170 | 87/109"
+ },
+ "tests": {
+  "cfgpipe/checkpoint_4": [
+   ".evaluation_tests/test_checkpoint_4.py::test_sigint_shutdown"
+  ],
+  "cfgpipe/checkpoint_5": [
+   ".evaluation_tests/test_checkpoint_4.py::test_sigint_shutdown"
+  ],
+  "cfgpipe/checkpoint_6": [
+   ".evaluation_tests/test_checkpoint_4.py::test_sigint_shutdown",
+   ".evaluation_tests/test_checkpoint_6.py::test_secondary_batch_monitoring",
+   ".evaluation_tests/test_checkpoint_6.py::test_secondary_failure_baseline[multi-error]",
+   ".evaluation_tests/test_checkpoint_6.py::test_secondary_failure_baseline[single-error]",
+   ".evaluation_tests/test_checkpoint_6.py::test_secondary_parse_skipped",
+   ".evaluation_tests/test_checkpoint_6.py::test_secondary_partial_failure",
+   ".evaluation_tests/test_checkpoint_6.py::test_secondary_prefix_monitoring",
+   ".evaluation_tests/test_checkpoint_6.py::test_secondary_recovery_no_event"
+  ],
+  "dynamic_config_service_api/checkpoint_1": [
+   ".evaluation_tests/test_checkpoint_1.py::TestError::test_09_request_too_large"
+  ],
+  "dynamic_config_service_api/checkpoint_2": [
+   ".evaluation_tests/test_checkpoint_2.py::TestError::test_25_raw_schema_too_large"
+  ],
+  "dynamic_config_service_api/checkpoint_3": [
+   ".evaluation_tests/test_checkpoint_3.py::TestError::test_30_request_too_large"
+  ],
+  "dynamic_config_service_api/checkpoint_4": [
+   ".evaluation_tests/test_checkpoint_4.py::TestError::test_05_create_policy_bundle_too_large",
+   ".evaluation_tests/test_checkpoint_4.py::TestRegressionFromCheckpoint1::test_18_request_too_large"
+  ],
+  "env_manager/checkpoint_5": [
+   ".evaluation_tests/test_checkpoint_5.py::test_build_copies_referenced_data_files_even_with_config_like_extensions[json]",
+   ".evaluation_tests/test_checkpoint_5.py::test_build_copies_referenced_data_files_even_with_config_like_extensions[yaml]",
+   ".evaluation_tests/test_checkpoint_5.py::test_build_copies_referenced_data_files_even_with_config_like_extensions[yml]",
+   ".evaluation_tests/test_checkpoint_5.py::test_build_os_filter_omits_dock_only_modules_for_linux",
+   ".evaluation_tests/test_checkpoint_5.py::test_build_os_version_filters_preferences_in_generated_script_dry_run",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_dry_run_can_run_from_package_directory",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_dry_run_can_run_via_absolute_path",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_dry_run_does_not_execute_actions",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_dry_run_orders_actions_across_modules",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_dry_run_outputs_all_action_types_in_plan_order",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_executes_dock_configuration_in_declared_order",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_executes_package_and_app_commands_for_each_manager[apt]",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_executes_package_and_app_commands_for_each_manager[brew]",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_executes_package_and_app_commands_for_each_manager[yum]",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_executes_runtime_plugin_and_virtual_env_steps_for_fallback_manager",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_executes_runtime_plugin_and_virtual_env_steps_for_pyenv",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_execution_copy_creates_parent_and_writes_file",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_execution_copy_works_from_absolute_script_path",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_execution_link_uses_absolute_source_path",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_execution_run_action_preserves_script_interpreter",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_execution_run_action_works_from_absolute_script_path",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_set_preference_applies_when_state_differs",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_set_preference_skips_when_expected_state_is_empty_string",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_set_preference_skips_when_expected_state_matches",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_set_preference_without_check_applies_command",
+   ".evaluation_tests/test_checkpoint_5.py::test_install_script_uses_sudo_for_elevated_file_and_run_actions"
+  ],
+  "file_backup/checkpoint_1": [
+   ".evaluation_tests/test_checkpoint_1.py::test_hidden_cases[glob_case_sensitive]"
+  ],
+  "forge/checkpoint_8": [
+   ".evaluation_tests/test_checkpoint_8.py::test_config_rules_when_no_cli_flag"
+  ],
+  "mocked_http/checkpoint_1": [
+   ".evaluation_tests/test_checkpoint_1.py::test_duplicate_key_override_warns",
+   ".evaluation_tests/test_checkpoint_1.py::test_http_log_required_fields"
+  ],
+  "mocked_http/checkpoint_8": [
+   ".evaluation_tests/test_checkpoint_8.py::test_grpc_first_match_wins",
+   ".evaluation_tests/test_checkpoint_8.py::test_grpc_roundtrip_reply",
+   ".evaluation_tests/test_checkpoint_8.py::test_reply_grpc_headers"
+  ],
+  "mvvault/checkpoint_5": [
+   ".evaluation_tests/test_checkpoint_5.py::TestCore::test_preview_route_resolves_saved_filename_by_requested_id"
+  ],
+  "sheeteval/checkpoint_2": [
+   ".evaluation_tests/test_checkpoint_2.py::test_detailed_output_streams_before_process_exit"
+  ],
+  "sith/checkpoint_6": [
+   ".evaluation_tests/test_checkpoint_6.py::test_env_find_virtualenvs_scans_default_locations",
+   ".evaluation_tests/test_checkpoint_6.py::test_env_find_virtualenvs_with_path_finds_immediate_subdirs",
+   ".evaluation_tests/test_checkpoint_6.py::test_env_info_with_explicit_executable",
+   ".evaluation_tests/test_checkpoint_6.py::test_env_list_dedupes_symlinked_fake_executables",
+   ".evaluation_tests/test_checkpoint_6.py::test_env_list_equal_versions_sort_by_executable_path",
+   ".evaluation_tests/test_checkpoint_6.py::test_env_list_includes_fake_envs",
+   ".evaluation_tests/test_checkpoint_6.py::test_env_list_sort_order_descending_version"
+  ],
+  "textdrop/checkpoint_6": [
+   ".evaluation_tests/test_checkpoint_6.py::test_store_parsing_supports_colon_in_local_directory_path"
+  ]
+ }
+}

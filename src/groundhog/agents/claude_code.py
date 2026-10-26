@@ -112,7 +112,7 @@ class ClaudeCode(AgentBackend):
             system.write_text(_system_prompt(spec, box if spec.tools else None), encoding="utf-8")
             proc = self.sandbox.start(SandboxSpec(
                 cmd=self.command(spec, system), workdir=Path(spec.workspace),
-                readable=spec.readable, env=dict(spec.env), stdin=spec.goal,
+                readable=spec.readable, env={**_long_tool_calls(spec), **spec.env}, stdin=spec.goal,
                 timeout_s=spec.timeout_s))
             final: dict = {}
             run_cost = 0.0
@@ -182,6 +182,14 @@ class ClaudeLLM(LLM):
         ok = raw.get("subtype") == "success" and not raw.get("is_error")
         return LLMResult(raw.get("result", "") if ok else "", cost_usd=float(raw.get("total_cost_usd") or 0.0),
                          usage=raw.get("usage") or {}, error="" if ok else str(raw.get("result") or raw.get("subtype")))
+
+
+def _long_tool_calls(spec: AgentSpec) -> dict[str, str]:
+    """Claude's Bash tool stops a command after 10 min at most; an `eval` call can
+    run the whole ladder for longer. Let a shell call last as long as the session."""
+    if not spec.tools:
+        return {}
+    return {"BASH_MAX_TIMEOUT_MS": str(int((spec.timeout_s or 7200) * 1000))}
 
 
 def _system_prompt(spec: AgentSpec, box: Optional[Mailbox]) -> str:

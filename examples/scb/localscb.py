@@ -135,9 +135,28 @@ def run_agent(ws: Path, text: str, out: Path) -> dict:
             "agent_seconds": round(time.monotonic() - t0, 1)}
 
 
-def snapshot(ws: Path, dest: Path) -> None:
+def snapshot(ws: Path, dest: Path, top_skip: frozenset = frozenset()) -> None:
     shutil.rmtree(dest, ignore_errors=True)
-    shutil.copytree(ws, dest, ignore=lambda d, names: [n for n in names if n in SKIP])
+    shutil.copytree(ws, dest, ignore=lambda d, names: [
+        n for n in names if n in SKIP or (Path(d) == ws and n in top_skip)])
+
+
+def asset_tops(cfg: dict) -> frozenset:
+    return frozenset(Path(spec.get("save_path") or spec["path"]).parts[0]
+                      for spec in (cfg.get("static_assets") or {}).values())
+
+
+def materialize(name: str, cfg: dict, ws: Path) -> None:
+    """SCB copies each static asset into the agent's work dir, at its save_path
+    (default: its path). The agent's code reads them there."""
+    for spec in (cfg.get("static_assets") or {}).values():
+        src = PROBLEMS / name / spec["path"]
+        dst = ws / (spec.get("save_path") or spec["path"])
+        if src.is_dir():
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(src, dst)
 
 
 # -- grading ---------------------------------------------------------------------
@@ -186,18 +205,21 @@ def program_env(snap: Path, grade: Path) -> tuple[Path, str]:
     return v, ""
 
 
-def copy_tests(name: str, cfg: dict, cp: str, dest: Path) -> None:
+def copy_tests(name: str, cfg: dict, cp: str, dest: Path) -> list[str]:
+    """Copy every test file (a later checkpoint's tests can import an earlier one's
+    helpers) and return the test files this checkpoint runs."""
     order = checkpoints(cfg)
     prior = cfg["checkpoints"][cp].get("include_prior_tests")
-    keep = {f"test_{c}.py" for c in (order[:order.index(cp) + 1] if prior else [cp])}
+    keep = [f"test_{c}.py" for c in (order[:order.index(cp) + 1] if prior else [cp])]
     src = PROBLEMS / name / "tests"
     dest.mkdir(parents=True)
     for item in src.iterdir():
         if item.is_dir():
             if item.name != "__pycache__":
                 shutil.copytree(item, dest / item.name)
-        elif not (item.name.startswith("test_") and item.name.endswith(".py")) or item.name in keep:
+        else:
             shutil.copy2(item, dest / item.name)
+    return [f"{dest.name}/{k}" for k in keep if (dest / k).exists()]
 
 
 def assets(name: str, cfg: dict, tests: Path) -> dict[str, str]:
@@ -233,7 +255,7 @@ def grade(name: str, cfg: dict, cp: str, snap: Path, out: Path) -> dict:
     shutil.rmtree(g, ignore_errors=True)
     shutil.copytree(snap, g)
     tests = g / ".evaluation_tests"
-    copy_tests(name, cfg, cp, tests)
+    run_files = copy_tests(name, cfg, cp, tests)
     markers = ["error: error-handling tests", "functionality: non-core tests", "regression: prior tests"]
     markers += [f"{m}: {mc.get('description', m)}" for m, mc in (cfg.get("markers") or {}).items()
                 if m not in ("error", "functionality", "regression")]
@@ -248,7 +270,7 @@ def grade(name: str, cfg: dict, cp: str, snap: Path, out: Path) -> dict:
            f"--checkpoint={cp}", "--confcutdir=.evaluation_tests", "-p", "no:cacheprovider",
            "--json-report", f"--json-report-file={report}", "--json-report-omit=traceback",
            "--json-report-omit=streams", "--json-report-omit=log", "--json-report-omit=collectors",
-           "--json-report-omit=warnings", "-q", ".evaluation_tests"]
+           "--json-report-omit=warnings", "-q", *run_files]
     env = {**os.environ, **assets(name, cfg, tests), **LINUXLIKE}
     env.pop("VIRTUAL_ENV", None)
     try:
@@ -279,6 +301,7 @@ def grade(name: str, cfg: dict, cp: str, snap: Path, out: Path) -> dict:
     return {"passed": passed, "total": total, "pass_rate": rate(every),
             "checkpoint_pass_rate": rate(("core", "functionality", "error")),
             "core_pass_rate": rate(("core",)), "groups": counts,
+            "failed": [t["nodeid"].split("::")[-1] for t in results if t.get("outcome") != "passed"][:12],
             "grade_note": env_note or ("" if results else f"no test results: {tail[-300:]}")}
 
 
@@ -298,6 +321,7 @@ def run_problem(name: str, harness: Path | None, out: Path, upto: int | None = N
     else:
         ws.mkdir(parents=True)
     install_harness(harness, ws)
+    materialize(name, cfg, ws)
     try:
         return checkpoint_rows(name, cfg, order, ws, root, first, log)
     finally:
@@ -312,7 +336,8 @@ def checkpoint_rows(name: str, cfg: dict, order: list[str], ws: Path, root: Path
         cdir = root / cp
         cdir.mkdir(parents=True, exist_ok=True)
         agent = run_agent(ws, prompt(name, cfg, cp, first=idx == 1), cdir)
-        snapshot(ws, cdir / "snapshot")
+        # Assets stay out of the snapshot: they are big, and every run copies them in again.
+        snapshot(ws, cdir / "snapshot", asset_tops(cfg))
         try:
             res = grade(name, cfg, cp, cdir / "snapshot", cdir)
             state = "ran"
@@ -330,8 +355,19 @@ def run(names: list[str], harness: Path | None, out: Path, workers: int, upto: i
         starts: dict[str, Path] | None = None, first: int = 1, log=print) -> list[dict]:
     out.mkdir(parents=True, exist_ok=True)
     results = out / "checkpoint_results.jsonl"
+    # A problem's rows land only when it finished, so a rerun into the same out
+    # dir resumes a killed run: it keeps those problems and runs the rest.
+    done: dict[str, list[dict]] = {}
+    if results.exists():
+        for line in results.read_text(encoding="utf-8").splitlines():
+            r = json.loads(line)
+            done.setdefault(r["problem"], []).append(r)
 
     def one(n: str) -> list[dict]:
+        if n in done:
+            log(f"{n}: kept from the earlier pass")
+            return done[n]
+        shutil.rmtree(out / n, ignore_errors=True)
         try:
             rows = run_problem(n, harness, out, upto, (starts or {}).get(n), first, log)
         except Exception as e:
@@ -358,7 +394,7 @@ def reference(names: list[str], workers: int) -> None:
             d.mkdir(parents=True, exist_ok=True)
             try:
                 r = grade(n, cfg, cp, sol, d)
-                lines.append(f"{r['passed']}/{r['total']}" + (f" ({r['grade_note'][:80]})" if r["grade_note"] else ""))
+                lines.append(f"{r['passed']}/{r['total']}" + (f" ({' '.join(r['grade_note'].split())[:80]})" if r["grade_note"] else ""))
             except Exception as e:
                 lines.append(f"ERR {type(e).__name__}: {str(e)[:80]}")
         line = f"{n}: " + " | ".join(lines)

@@ -11,6 +11,7 @@ Kaggle leaderboard uses this same metric, and submitting is a human decision.
 
     python task.py status
     python task.py loop 4 2         # 4 agent attempts, 2 in parallel (Claude Haiku)
+    python task.py loop 4 2 opus    # the same with a stronger agent model
 """
 
 import csv
@@ -228,7 +229,8 @@ def main(argv: list[str]) -> None:
     if cmd == "loop":
         n = int(argv[1]) if len(argv) > 1 else 4
         parallel = int(argv[2]) if len(argv) > 2 else 1
-        toolkit = run.toolkit(agent=ClaudeCode(model="haiku"), llm=ClaudeLLM(model="haiku"))
+        model = argv[3] if len(argv) > 3 else "haiku"
+        toolkit = run.toolkit(agent=ClaudeCode(model=model), llm=ClaudeLLM(model="haiku"))
         strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
                       (AgentAttempt(mode="cross"), 1)]
         loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel,

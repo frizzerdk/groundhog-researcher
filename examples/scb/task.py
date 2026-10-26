@@ -27,8 +27,11 @@ host_skip.json lists what this host cannot run: problems whose reference solutio
 fails here, and single tests it fails (dropped from the totals).
 
     python task.py freeze            # baseline run on train; the frozen start
+    python task.py freeze --resume .runs/freeze-<stamp>         # after a kill
     python task.py calibrate 3       # baseline on dev 3 times: the noise floor
+    python task.py calibrate 3 --resume .runs/calibrate-<stamp>   # after a kill
     python task.py status
+    python task.py loop 2 1 opus     # 2 agent attempts on the harness, 1 at a time
 """
 
 import json
@@ -85,8 +88,15 @@ def host_ok(names: list[str]) -> list[str]:
     return [n for n in names if n not in localscb.HOST["problems"]]
 
 
-def readings(rs: list[dict], names: list[str], expect: dict[str, int]) -> dict:
+def readings(rs: list[dict], names: list[str], expect: dict[str, int], failed: bool = False) -> dict:
+    """`failed` adds the failed test names: only for train, so dev and test stay hidden."""
     by = {n: [r for r in rs if r["problem"] == n] for n in names}
+    groups: dict[str, list[int]] = {}
+    for r in rs:
+        for g, (p, t) in (r.get("groups") or {}).items():
+            groups.setdefault(g, [0, 0])
+            groups[g][0] += p
+            groups[g][1] += t
     missing = [n for n in names if len(by[n]) < expect[n]
                or any(r.get("state") != "ran" or r.get("agent_status") not in FINISHED for r in by[n])]
     out = {
@@ -99,8 +109,12 @@ def readings(rs: list[dict], names: list[str], expect: dict[str, int]) -> dict:
         "step_limit": sum(r.get("agent_status") == "error_max_turns" for r in rs),
         "per_problem": {n: [round(r.get("pass_rate", 0), 4) for r in sorted(by[n], key=lambda r: r["idx"])]
                         for n in names},
+        "group_pass_rate": {g: round(p / t, 4) for g, (p, t) in sorted(groups.items()) if t},
         "unfinished": ", ".join(missing),
     }
+    if failed:
+        out["failed_tests"] = {f"{r['problem']}/{r['checkpoint']}": r.get("failed", []) for r in rs
+                               if r.get("failed")}
     if missing:
         raise StageFailed(f"problems did not finish: {out['unfinished']}", out)
     return out
@@ -110,11 +124,11 @@ def expected(names: list[str], upto: int | None) -> dict[str, int]:
     return {n: min(upto or 99, len(localscb.checkpoints(localscb.config(n)))) for n in names}
 
 
-def full_run(split: str, upto: int | None, harness: Path | None, tag: str) -> dict:
+def full_run(split: str, upto: int | None, harness: Path | None, tag: str, out: Path | None = None) -> dict:
     names = host_ok(SPLITS[split])
-    out = RUNS / f"{tag}-{time.strftime('%Y%m%dT%H%M%S')}"
+    out = out or RUNS / f"{tag}-{time.strftime('%Y%m%dT%H%M%S')}"
     rs = localscb.run(names, harness, out, WORKERS, upto, log=log_to(out))
-    return readings(rs, names, expected(names, upto))
+    return readings(rs, names, expected(names, upto), failed=split == "train")
 
 
 def frozen_start(n: str) -> Path:
@@ -128,7 +142,7 @@ def frozen_run(harness: Path) -> dict:
     out = RUNS / f"frozen-{time.strftime('%Y%m%dT%H%M%S')}"
     rs = localscb.run(names, harness, out, WORKERS, FROZEN_AT + 1, {n: frozen_start(n) for n in names},
                       first=FROZEN_AT + 1, log=log_to(out))
-    return readings(rs, names, {n: 1 for n in names})
+    return readings(rs, names, {n: 1 for n in names}, failed=True)
 
 
 def log_to(out: Path):
@@ -176,7 +190,9 @@ OUT = {"solved": Output("checkpoints with every test passing", "count"),
        "cost_usd": Output("API-equivalent agent cost", "USD"),
        "steps": Output("agent steps", "count"),
        "step_limit": Output("checkpoints that hit the step limit", "count"),
-       "per_problem": Output("pass rate per checkpoint, per problem", "", "json")}
+       "per_problem": Output("pass rate per checkpoint, per problem", "", "json"),
+       "group_pass_rate": Output("pass rate per test group (core, functionality, error, regression)", "", "json"),
+       "failed_tests": Output("failed test names per checkpoint (train only)", "", "json")}
 
 SEED_CLAUDE_MD = "# Harness\n\nNo extra instructions yet: this is the SCB baseline.\n"
 
@@ -214,16 +230,17 @@ def baseline_dir() -> Path:
     return d
 
 
-def freeze() -> None:
+def freeze(resume: Path | None = None) -> None:
     """Run the baseline harness on train once; its first checkpoints are the frozen start.
 
     Every train problem gets a start, also the host-skipped ones: a later runner
     fix can bring a problem back, and the frozen start never changes.
+    `resume` is the dir of an unfinished freeze: its finished problems are kept.
     """
     if (FROZEN / "run").exists():
         raise SystemExit(f"{FROZEN / 'run'} exists; the frozen start never changes")
     names = SPLITS["train"]
-    out = RUNS / f"freeze-{time.strftime('%Y%m%dT%H%M%S')}"
+    out = resume or RUNS / f"freeze-{time.strftime('%Y%m%dT%H%M%S')}"
     rs = localscb.run(names, baseline_dir(), out, WORKERS, FROZEN_AT, log=log_to(out))
     try:
         print(json.dumps(readings(rs, names, expected(names, FROZEN_AT)), indent=1))
@@ -233,11 +250,14 @@ def freeze() -> None:
     shutil.copytree(out, FROZEN / "run")
 
 
-def calibrate(k: int) -> None:
-    """Run the baseline harness on dev k times, side by side; the spread is the noise floor."""
+def calibrate(k: int, resume: Path | None = None) -> None:
+    """Run the baseline harness on dev k times, side by side; the spread is the noise floor.
+    `resume` is the dir of a killed calibration: its finished problems are kept."""
+    root = resume or RUNS / f"calibrate-{time.strftime('%Y%m%dT%H%M%S')}"
+
     def one(i: int) -> dict:
         try:
-            return full_run("dev", None, baseline_dir(), f"calibrate{i}")
+            return full_run("dev", None, baseline_dir(), "", root / f"run{i}")
         except StageFailed as e:
             return {**e.readings, "failed": e.reason}
 
@@ -255,12 +275,30 @@ def main(argv: list[str]) -> None:
     from groundhog.core.tools import ranking_text
 
     cmd = argv[0] if argv else "status"
+    resume = Path(argv[argv.index("--resume") + 1]) if "--resume" in argv else None
     if cmd == "freeze":
-        return freeze()
+        return freeze(resume)
     if cmd == "calibrate":
-        return calibrate(int(argv[1]) if len(argv) > 1 else 3)
+        return calibrate(int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 3, resume)
     if cmd == "status":
         print(ranking_text(Run(task, HERE), 20))
+        return
+    if cmd == "loop":
+        from groundhog.agents.claude_code import ClaudeCode, ClaudeLLM
+        from groundhog.loop import loop
+        from groundhog.strategies.agent import AgentAttempt
+        from groundhog.strategies.condense import Condense
+
+        n = int(argv[1]) if len(argv) > 1 else 2
+        parallel = int(argv[2]) if len(argv) > 2 else 1
+        model = argv[3] if len(argv) > 3 else "opus"
+        run = Run(task, HERE, working_stage="frozen")
+        toolkit = run.toolkit(agent=ClaudeCode(model=model), llm=ClaudeLLM(model="haiku"))
+        # One frozen eval takes 10-15 min: a session has time for about four.
+        knobs = {"timeout_s": 4 * 3600.0, "rounds": 1}
+        strategies = [(AgentAttempt(mode="refine", **knobs), 3), (AgentAttempt(mode="fresh", **knobs), 1)]
+        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh", **knobs),
+             parallel=parallel, between=[Condense()])
         return
     raise SystemExit(f"unknown command {cmd!r}")
 
