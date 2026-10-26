@@ -48,6 +48,9 @@ ENV_LOCK = threading.Lock()
 HOST_FILE = HERE / "host_skip.json"
 HOST = json.loads(HOST_FILE.read_text(encoding="utf-8")) if HOST_FILE.exists() else {"problems": {}, "tests": {}}
 MODEL = os.environ.get("GH_SCB_MODEL", "haiku")
+# SCB runs in a Linux container: UTF-8 is the default file encoding there. On
+# Windows, Python falls back to cp1252 and reference solutions crash on UTF-8 data.
+LINUXLIKE = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 MAX_TURNS = 100
 AGENT_TIMEOUT_S = 45 * 60
 TEST_DEPS = ["pytest", "pytest-json-report", "pytest-timeout", "jsonschema", "deepdiff"]
@@ -110,6 +113,7 @@ def claude_cmd() -> list[str]:
 def run_agent(ws: Path, text: str, out: Path) -> dict:
     (out / "prompt.txt").write_text(text, encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
+    env.update(LINUXLIKE)
     t0 = time.monotonic()
     try:
         p = run_killable(claude_cmd(), AGENT_TIMEOUT_S, input=text.encode("utf-8"), cwd=ws, env=env)
@@ -160,7 +164,7 @@ def test_env(deps: list[str]) -> Path:
                      ("pip", "install", "-q", "--python", str(venv_python(tmp)), *deps)):
             p = uv(*args)
             if p.returncode:
-                raise RuntimeError(f"test env: {p.stderr[-800:]}")
+                raise RuntimeError(f"test env (exit {p.returncode}): {p.stderr[-800:]}")
         tmp.rename(v)
     return v
 
@@ -169,16 +173,16 @@ def program_env(snap: Path, grade: Path) -> tuple[Path, str]:
     v = grade / ".venv-eval"
     p = uv("venv", "-q", "--python", "3.12", str(v))
     if p.returncode:
-        return v, f"venv: {p.stderr[-500:]}"
+        return v, f"venv (exit {p.returncode}): {p.stderr[-500:]}"
     # Linux has the IANA zone database in the OS; Windows needs it from PyPI for zoneinfo.
     p = uv("pip", "install", "-q", "--python", str(venv_python(v)), "tzdata")
     if p.returncode:
-        return v, f"tzdata: {p.stderr[-500:]}"
+        return v, f"tzdata (exit {p.returncode}): {p.stderr[-500:]}"
     req = snap / "requirements.txt"
     if req.exists() and req.read_text(encoding="utf-8", errors="replace").strip():
         p = uv("pip", "install", "-q", "--python", str(venv_python(v)), "-r", str(req))
         if p.returncode:
-            return v, f"requirements: {p.stderr[-500:]}"
+            return v, f"requirements (exit {p.returncode}): {p.stderr[-500:]}"
     return v, ""
 
 
@@ -245,7 +249,7 @@ def grade(name: str, cfg: dict, cp: str, snap: Path, out: Path) -> dict:
            "--json-report", f"--json-report-file={report}", "--json-report-omit=traceback",
            "--json-report-omit=streams", "--json-report-omit=log", "--json-report-omit=collectors",
            "--json-report-omit=warnings", "-q", ".evaluation_tests"]
-    env = {**os.environ, **assets(name, cfg, tests), "PYTHONIOENCODING": "utf-8"}
+    env = {**os.environ, **assets(name, cfg, tests), **LINUXLIKE}
     env.pop("VIRTUAL_ENV", None)
     try:
         p = subprocess.run(cmd, cwd=g, env=env, capture_output=True, text=True, encoding="utf-8",

@@ -215,13 +215,20 @@ def baseline_dir() -> Path:
 
 
 def freeze() -> None:
-    """Run the baseline harness on train once; its first checkpoints are the frozen start."""
+    """Run the baseline harness on train once; its first checkpoints are the frozen start.
+
+    Every train problem gets a start, also the host-skipped ones: a later runner
+    fix can bring a problem back, and the frozen start never changes.
+    """
     if (FROZEN / "run").exists():
         raise SystemExit(f"{FROZEN / 'run'} exists; the frozen start never changes")
-    names = host_ok(SPLITS["train"])
+    names = SPLITS["train"]
     out = RUNS / f"freeze-{time.strftime('%Y%m%dT%H%M%S')}"
     rs = localscb.run(names, baseline_dir(), out, WORKERS, FROZEN_AT, log=log_to(out))
-    print(json.dumps(readings(rs, names, expected(names, FROZEN_AT)), indent=1))
+    try:
+        print(json.dumps(readings(rs, names, expected(names, FROZEN_AT)), indent=1))
+    except StageFailed as e:
+        raise SystemExit(f"not frozen: {e.reason}; the run is kept in {out}")
     FROZEN.mkdir(exist_ok=True)
     shutil.copytree(out, FROZEN / "run")
 
