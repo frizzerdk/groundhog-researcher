@@ -67,8 +67,9 @@ Finish with a short summary.
 REFLECT = """\
 Before this attempt is committed: record what this attempt tried and what you saw, in the ledger.
 Use `ledger tried "..."` and `ledger saw "..."` (cite measurement ids only if you have them).
-Write facts about this attempt, not advice. Then reply with only a short name for this attempt:
-the main change and its effect, for example `HOG features + logistic regression: val 0.77`.
+Write facts about this attempt, not advice. Then reply with only a short name for this attempt,
+at most 8 words with no label in front: the change and its effect,
+for example `HOG features + logistic regression: val 0.77`.
 """
 
 

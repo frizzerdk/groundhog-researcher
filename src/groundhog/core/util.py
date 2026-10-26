@@ -114,9 +114,51 @@ def kill_tree(p: subprocess.Popen) -> None:
         p.kill()
 
 
+_REAPER = r"""
+import os, signal, subprocess, sys, time
+parent, child = int(sys.argv[1]), int(sys.argv[2])
+if os.name == "nt":
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32")
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.WaitForMultipleObjects.argtypes = [ctypes.c_ulong, ctypes.c_void_p, ctypes.c_int, ctypes.c_ulong]
+    hs = [k32.OpenProcess(0x100000, False, pid) for pid in (parent, child)]  # SYNCHRONIZE
+    if all(hs) and k32.WaitForMultipleObjects(2, (ctypes.c_void_p * 2)(*hs), False, 0xFFFFFFFF) == 0:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(child)], capture_output=True)
+else:
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    while alive(child):
+        if os.getppid() != parent:
+            try:
+                os.killpg(child, signal.SIGKILL)
+            except OSError:
+                pass
+            break
+        time.sleep(1)
+"""
+
+
+def bind_to_parent(p: subprocess.Popen) -> None:
+    """Start a small reaper that kills p's process tree if this process dies first,
+    however it dies. Without it a dead runner leaves its agents running for hours."""
+    import sys
+    try:
+        subprocess.Popen([sys.executable, "-c", _REAPER, str(os.getpid()), str(p.pid)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         **group_kwargs())
+    except OSError:
+        pass
+
+
 def run_killable(cmd: list, timeout: Optional[float], **kw) -> subprocess.CompletedProcess:
     """subprocess.run with capture, whose timeout kills the whole process tree."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_kwargs(), **kw)
+    bind_to_parent(p)
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:

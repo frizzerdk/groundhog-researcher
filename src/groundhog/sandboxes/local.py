@@ -8,7 +8,7 @@ import threading
 from typing import IO
 
 from groundhog.base.sandbox import Sandbox, SandboxProcess, SandboxSpec
-from groundhog.core.util import group_kwargs, kill_tree
+from groundhog.core.util import bind_to_parent, group_kwargs, kill_tree
 
 
 class _Proc(SandboxProcess):
@@ -61,4 +61,5 @@ class LocalSandbox(Sandbox):
             list(spec.cmd), cwd=str(spec.workdir), env={**os.environ, **spec.env},
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1, **group_kwargs())
+        bind_to_parent(p)
         return _Proc(p, spec)
