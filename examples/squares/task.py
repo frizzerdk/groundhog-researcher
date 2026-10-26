@@ -211,11 +211,12 @@ task = Task(
 
 
 def main(argv: list[str]) -> None:
-    from groundhog.agents.claude_code import ClaudeCode
+    from groundhog.agents.claude_code import ClaudeCode, ClaudeLLM
     from groundhog.core.run import Run
     from groundhog.core.tools import ranking_text
     from groundhog.loop import loop
     from groundhog.strategies.agent import AgentAttempt
+    from groundhog.strategies.condense import Condense
 
     if not (HERE / "puzzles.json").exists():
         (HERE / "puzzles.json").write_text(json.dumps({"n": [1, N_MAX]}) + "\n", encoding="utf-8")
@@ -227,10 +228,11 @@ def main(argv: list[str]) -> None:
     if cmd == "loop":
         n = int(argv[1]) if len(argv) > 1 else 4
         parallel = int(argv[2]) if len(argv) > 2 else 1
-        toolkit = run.toolkit(agent=ClaudeCode(model="haiku"))
+        toolkit = run.toolkit(agent=ClaudeCode(model="haiku"), llm=ClaudeLLM(model="haiku"))
         strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
                       (AgentAttempt(mode="cross"), 1)]
-        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel)
+        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel,
+             between=[Condense()])
         return
     raise SystemExit(f"unknown command {cmd!r}")
 

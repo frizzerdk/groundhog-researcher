@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -20,8 +21,9 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from groundhog.agents.mailbox import Mailbox
-from groundhog.base.agent import AgentBackend, AgentEvent, AgentResult, AgentSpec
+from groundhog.base.agent import LLM, AgentBackend, AgentEvent, AgentResult, AgentSpec, LLMResult
 from groundhog.base.sandbox import Sandbox, SandboxSpec
+from groundhog.core.util import run_killable
 from groundhog.sandboxes.local import LocalSandbox
 
 TOOLS = ("Bash", "Read", "Write", "Edit", "Glob", "Grep")
@@ -145,6 +147,41 @@ class ClaudeCode(AgentBackend):
             error="" if ok else str(final.get("subtype") or final.get("result")),
             cost_usd=run_cost, turns=int(final.get("num_turns") or 0),
             seconds=seconds, usage=final.get("usage") or {})
+
+
+@dataclass
+class ClaudeLLM(LLM):
+    """One `claude -p` turn with every tool off and no saved session."""
+
+    model: str = "haiku"
+    exe: str = "claude"
+    effort: Optional[str] = None
+    timeout_s: float = 600.0
+    name: str = "claude_llm"
+
+    def complete(self, prompt: str, system: str = "") -> LLMResult:
+        exe = shutil.which(self.exe) or self.exe
+        with tempfile.TemporaryDirectory(prefix="gh-llm-") as td:
+            cmd = [exe, "-p", "--output-format", "json", "--model", self.model, "--tools", "",
+                   "--restricted", "--strict-mcp-config", "--no-session-persistence"]
+            if system:
+                # A file, not an argument: npm's claude.cmd shim cuts multi-line argv at the first newline.
+                (Path(td) / "system.md").write_text(system, encoding="utf-8")
+                cmd += ["--system-prompt-file", str(Path(td) / "system.md")]
+            if self.effort:
+                cmd += ["--effort", self.effort]
+            try:
+                p = run_killable(cmd, self.timeout_s, input=prompt, cwd=td, text=True,
+                                 encoding="utf-8", errors="replace")
+            except subprocess.TimeoutExpired:
+                return LLMResult("", error="timeout")
+        try:
+            raw = json.loads(p.stdout)
+        except json.JSONDecodeError:
+            return LLMResult("", error=f"exit {p.returncode}: {(p.stderr or p.stdout)[-2000:]}".strip())
+        ok = raw.get("subtype") == "success" and not raw.get("is_error")
+        return LLMResult(raw.get("result", "") if ok else "", cost_usd=float(raw.get("total_cost_usd") or 0.0),
+                         usage=raw.get("usage") or {}, error="" if ok else str(raw.get("result") or raw.get("subtype")))
 
 
 def _system_prompt(spec: AgentSpec, box: Optional[Mailbox]) -> str:

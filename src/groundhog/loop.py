@@ -1,5 +1,7 @@
 """The simple loop: weighted strategy rotation, optional seed strategy, a few
 workers in parallel, a spend limit. It only schedules; strategies do the work.
+`between` strategies (e.g. Condense) run after every attempt and decide
+themselves whether there is work to do, so they never take an attempt slot.
 """
 
 from __future__ import annotations
@@ -18,20 +20,20 @@ from groundhog.core.views import score_text
 
 def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int,
          seed_strategy: Any = None, parallel: int = 1, budget_usd: Optional[float] = None,
+         between: Sequence[Any] = (),
          rng: Optional[random.Random] = None, out: Callable[[str], None] = safe_print) -> list[Attempt]:
     rng = rng or getattr(toolkit, "rng", None) or random.Random()
     if getattr(toolkit, "rng", None) is None:
         toolkit.rng = rng
     made: list[Attempt] = []
+    side_cost: list[float] = []
     lock = threading.Lock()
     t0 = time.monotonic()
 
     def spent() -> float:
-        return sum(a.cost_usd for a in made)
+        return sum(a.cost_usd for a in made) + sum(side_cost)
 
-    def one(i: int, strategy: Any) -> Optional[Attempt]:
-        if budget_usd is not None and spent() >= budget_usd:
-            return None
+    def call(i: int, strategy: Any) -> Any:
         started = time.monotonic()
         try:
             a = strategy(toolkit)
@@ -42,6 +44,19 @@ def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int
             with lock:
                 made.append(a)
             out(_line(run, i, n, a, time.monotonic() - started, spent()))
+        elif isinstance(a, dict):
+            with lock:
+                side_cost.append(float(a.get("cost_usd", 0.0)))
+            out(f"[{i}/{n}] {getattr(strategy, 'name', strategy)}: {a}")
+        return a
+
+    def one(i: int, strategy: Any) -> Optional[Attempt]:
+        if budget_usd is not None and spent() >= budget_usd:
+            return None
+        a = call(i, strategy)
+        if isinstance(a, Attempt):
+            for s in between:
+                call(i, s)
         return a
 
     leaders = [a for a in run.history if a.ok]

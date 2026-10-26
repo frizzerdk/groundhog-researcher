@@ -155,12 +155,13 @@ def bind_to_parent(p: subprocess.Popen) -> None:
         pass
 
 
-def run_killable(cmd: list, timeout: Optional[float], **kw) -> subprocess.CompletedProcess:
+def run_killable(cmd: list, timeout: Optional[float], input=None, **kw) -> subprocess.CompletedProcess:
     """subprocess.run with capture, whose timeout kills the whole process tree."""
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_kwargs(), **kw)
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else None, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, **group_kwargs(), **kw)
     bind_to_parent(p)
     try:
-        out, err = p.communicate(timeout=timeout)
+        out, err = p.communicate(input, timeout=timeout)
     except subprocess.TimeoutExpired:
         kill_tree(p)
         p.communicate()
