@@ -103,7 +103,11 @@ def claude_cmd() -> list[str]:
     exe = shutil.which("claude") or "claude"
     allow = ["Bash", "Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "NotebookEdit(./**)",
              "Skill", "Task", "Agent", "TodoWrite"]
-    deny = [f"{t}(./.claude/**)" for t in ("Edit", "Write")]
+    # Kill by name reaches every process on the host: Haiku ran `taskkill //F //IM python.exe`
+    # to restart its server and killed the runner itself. Kill by PID stays allowed.
+    deny = [f"{t}(./.claude/**)" for t in ("Edit", "Write")] + [
+        "Bash(taskkill *IM *)", "Bash(taskkill *im *)", "Bash(pkill *)", "Bash(killall *)",
+        "Bash(*Stop-Process*-Name*)"]
     return [exe, "-p", "--output-format", "stream-json", "--verbose", "--model", MODEL,
             "--max-turns", str(MAX_TURNS), "--setting-sources", "project,local", "--strict-mcp-config",
             "--permission-mode", "dontAsk", "--allowedTools", ",".join(allow),
