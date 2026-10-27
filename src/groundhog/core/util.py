@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -155,8 +156,97 @@ def bind_to_parent(p: subprocess.Popen) -> None:
         pass
 
 
+_SCOPE_VAR = "GROUNDHOG_PROC_SCOPE"
+
+
+class ProcessScope:
+    """Everything a child starts, also a detached server whose parent has exited, so
+    close() can kill it all. A tree kill misses those: an agent's `(server &)` outlives
+    the agent, and on Windows Git Bash and the Store python leave any job object.
+    So the child's environment carries a tag, and close() kills every process that has it."""
+
+    def __init__(self):
+        self.tag = uuid.uuid4().hex
+
+    def env(self, env: Optional[dict] = None) -> dict:
+        env = dict(os.environ if env is None else env)
+        env[_SCOPE_VAR] = f"{env.get(_SCOPE_VAR, '')}:{self.tag}"
+        return env
+
+    def close(self) -> None:
+        if os.name == "nt":
+            _kill_tagged_nt(self.tag)
+            return
+        mark = self.tag.encode()
+        proc = Path("/proc")
+        if not proc.is_dir():
+            return
+        for d in proc.iterdir():
+            if not d.name.isdigit():
+                continue
+            try:
+                if mark in (d / "environ").read_bytes():
+                    os.kill(int(d.name), signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def _kill_tagged_nt(tag: str) -> None:
+    """Read each process's environment block from its PEB (x64 layout) and
+    terminate the ones that carry tag. Processes we may not open are not ours."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                      ctypes.POINTER(ctypes.c_size_t)]
+    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                                ctypes.c_void_p]
+
+    def read(h, addr: int, n: int) -> bytes:
+        buf, got = ctypes.create_string_buffer(n), ctypes.c_size_t()
+        if not k32.ReadProcessMemory(h, addr, buf, n, ctypes.byref(got)):
+            raise OSError
+        return buf.raw[:got.value]
+
+    def ptr(h, addr: int) -> int:
+        return int.from_bytes(read(h, addr, 8), "little")
+
+    pids = (wintypes.DWORD * 8192)()
+    used = wintypes.DWORD()
+    if not k32.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(used)):
+        return
+    mark = tag.encode("utf-16-le")
+    me = os.getpid()
+    for pid in pids[:used.value // ctypes.sizeof(wintypes.DWORD)]:
+        if pid in (0, 4, me):
+            continue
+        # PROCESS_TERMINATE | VM_READ | QUERY_INFORMATION
+        h = k32.OpenProcess(0x0411, False, pid)
+        if not h:
+            continue
+        try:
+            pbi = (ctypes.c_byte * 48)()
+            if ntdll.NtQueryInformationProcess(h, 0, pbi, 48, None) != 0:
+                continue
+            params = ptr(h, int.from_bytes(bytes(pbi)[8:16], "little") + 0x20)
+            env, size = ptr(h, params + 0x80), ptr(h, params + 0x3F0)
+            if mark in read(h, env, min(size, 1 << 20)):
+                k32.TerminateProcess(h, 1)
+        except OSError:
+            pass
+        finally:
+            k32.CloseHandle(h)
+
+
 def run_killable(cmd: list, timeout: Optional[float], input=None, **kw) -> subprocess.CompletedProcess:
-    """subprocess.run with capture, whose timeout kills the whole process tree."""
+    """subprocess.run with capture. At the end, or on timeout, everything the command
+    started dies with it."""
+    scope = ProcessScope()
+    kw["env"] = scope.env(kw.get("env"))
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else None, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, **group_kwargs(), **kw)
     bind_to_parent(p)
@@ -166,4 +256,6 @@ def run_killable(cmd: list, timeout: Optional[float], input=None, **kw) -> subpr
         kill_tree(p)
         p.communicate()
         raise
+    finally:
+        scope.close()
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)

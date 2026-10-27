@@ -8,12 +8,13 @@ import threading
 from typing import IO
 
 from groundhog.base.sandbox import Sandbox, SandboxProcess, SandboxSpec
-from groundhog.core.util import bind_to_parent, group_kwargs, kill_tree
+from groundhog.core.util import ProcessScope, bind_to_parent, group_kwargs, kill_tree
 
 
 class _Proc(SandboxProcess):
-    def __init__(self, p: subprocess.Popen, spec: SandboxSpec):
+    def __init__(self, p: subprocess.Popen, spec: SandboxSpec, scope: ProcessScope):
         self._p = p
+        self._scope = scope
         self.stdout: IO[str] = p.stdout
         self.timed_out = False
         self._err: list[str] = []
@@ -42,6 +43,7 @@ class _Proc(SandboxProcess):
         rc = self._p.wait()
         if getattr(self, "_timer", None):
             self._timer.cancel()
+        self._scope.close()
         return rc
 
     def stderr_text(self) -> str:
@@ -50,6 +52,7 @@ class _Proc(SandboxProcess):
     def kill(self) -> None:
         if self._p.poll() is None:
             kill_tree(self._p)
+        self._scope.close()
 
 
 class LocalSandbox(Sandbox):
@@ -57,9 +60,10 @@ class LocalSandbox(Sandbox):
     enforced = False
 
     def start(self, spec: SandboxSpec) -> SandboxProcess:
+        scope = ProcessScope()
         p = subprocess.Popen(
-            list(spec.cmd), cwd=str(spec.workdir), env={**os.environ, **spec.env},
+            list(spec.cmd), cwd=str(spec.workdir), env=scope.env({**os.environ, **spec.env}),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1, **group_kwargs())
         bind_to_parent(p)
-        return _Proc(p, spec)
+        return _Proc(p, spec, scope)

@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -51,6 +52,39 @@ def test_children_die_with_their_runner(tmp_path):
     while alive(pid) and time.monotonic() < deadline:
         time.sleep(0.5)
     assert not alive(pid)
+
+
+# The child starts a detached grandchild (own session / process group, no console)
+# and exits at once, as an agent's `(server &)` does. A tree kill cannot find it.
+def detaches(pidfile: Path) -> str:
+    grand = (f"import os, time; f = open({str(pidfile)!r}, 'w'); f.write(str(os.getpid())); f.close(); "
+             "time.sleep(60)")
+    flags = ("creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP"
+             if sys.platform == "win32" else "start_new_session=True")
+    return (f"import subprocess, sys, os, time; subprocess.Popen([sys.executable, '-c', {grand!r}], "
+            f"stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, {flags}); "
+            f"[time.sleep(0.1) for _ in range(100) if not os.path.exists({str(pidfile)!r})]")
+
+
+def gone(pid: int) -> bool:
+    deadline = time.monotonic() + 10
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return not alive(pid)
+
+
+def test_run_killable_end_kills_detached_grandchildren(tmp_path):
+    pidfile = tmp_path / "pid"
+    run_killable([sys.executable, "-c", detaches(pidfile)], 30, text=True)
+    assert gone(int(pidfile.read_text()))
+
+
+def test_sandbox_end_kills_detached_grandchildren(tmp_path):
+    pidfile = tmp_path / "pid"
+    proc = LocalSandbox().start(SandboxSpec(cmd=[sys.executable, "-c", detaches(pidfile)], workdir=tmp_path))
+    list(proc.stdout)
+    proc.wait()
+    assert gone(int(pidfile.read_text()))
 
 
 def test_sandbox_timeout_releases_stdout(tmp_path):
