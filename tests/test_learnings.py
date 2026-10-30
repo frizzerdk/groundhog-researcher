@@ -1,5 +1,6 @@
 import json
 import re
+import time
 
 import pytest
 
@@ -175,3 +176,31 @@ def test_loop_updates_learnings_and_counts_cost(run):
     assert s.cost() == pytest.approx(0.5 * len(llm.prompts))
     assert "constant value" in toolkit.agent.specs[-1].goal
     assert "Ideas attempt" in toolkit.agent.specs[-1].goal
+
+
+def test_a_slow_update_holds_no_attempt_slot(run):
+    from test_strategy import kit
+    from groundhog.strategies.agent import AgentAttempt
+
+    s = store(run)
+    update = s.update
+    s.update = lambda: (time.sleep(1.5), update())[1]
+    stamps = []
+    made = loop(run, kit(run), [(AgentAttempt(mode="fresh", reflect=False, rounds=1), 1)], 4,
+                out=lambda line: stamps.append(time.monotonic()) if line.startswith("[") else None)
+    assert len(made) == 4 and s.backlog() == ([], [])
+    assert stamps[-1] - stamps[0] < 3.0
+
+
+def test_learn_every_defers_the_update(run):
+    from test_strategy import kit
+    from groundhog.strategies.agent import AgentAttempt
+
+    s = store(run)
+    update = s.update
+    events = []
+    s.update = lambda: (events.append("update"), update())[1]
+    loop(run, kit(run), [(AgentAttempt(mode="fresh", reflect=False, rounds=1), 1)], 3, learn_every=10,
+         out=lambda line: events.append("attempt") if line.startswith("[") else None)
+    assert events[:3] == ["attempt"] * 3 and set(events[3:]) == {"update"}
+    assert s.backlog() == ([], [])

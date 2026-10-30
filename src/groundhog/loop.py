@@ -1,8 +1,9 @@
 """The simple loop: weighted strategy rotation, optional seed strategy, a few
 workers in parallel, a spend limit. It only schedules; strategies do the work.
 `between` strategies run after every attempt and decide themselves whether
-there is work to do, so they never take an attempt slot. After every attempt the
-run's learnings store updates itself; at the end it works off its backlog.
+there is work to do, so they never take an attempt slot. A learner thread beside
+the workers updates the run's learnings store after every `learn_every` attempts,
+so a slot never waits for it; at the end the store works off its backlog.
 A strategy that holds its attempt open returns a dict with `held` and `cost_usd`.
 Every process the loop starts gets a share of the cores for its maths threads.
 """
@@ -24,7 +25,7 @@ from groundhog.core.views import score_text
 
 def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int,
          seed_strategy: Any = None, parallel: int = 1, budget_usd: Optional[float] = None,
-         between: Sequence[Any] = (), threads: Optional[int] = None,
+         between: Sequence[Any] = (), threads: Optional[int] = None, learn_every: int = 1,
          rng: Optional[random.Random] = None, out: Callable[[str], None] = safe_print) -> list[Attempt]:
     cap_threads(threads or max(1, (os.cpu_count() or 1) // max(1, parallel)))
     rng = rng or getattr(toolkit, "rng", None) or random.Random()
@@ -66,7 +67,9 @@ def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int
         if isinstance(a, Attempt):
             for s in between:
                 call(i, s)
-            learn(i)
+            with wake:
+                pending.append(i)
+                wake.notify()
         return a
 
     def learn(i: int) -> None:
@@ -79,18 +82,39 @@ def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int
             with lock:
                 side_cost.append(cost)
 
-    leaders = [a for a in run.history if a.ok]
-    if seed_strategy is not None and not leaders:
-        one(0, seed_strategy)
+    pending: list[int] = []
+    wake = threading.Condition()
+    stop = threading.Event()
 
-    with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
-        futures = []
-        for i in range(1, n + 1):
-            futures.append(pool.submit(one, i, pick_weighted(strategies, rng)))
-            if parallel > 1 and i <= parallel:
-                time.sleep(0.5)
-        for f in as_completed(futures):
-            f.result()
+    def learner() -> None:
+        while True:
+            with wake:
+                wake.wait_for(lambda: stop.is_set() or len(pending) >= max(1, learn_every))
+                if stop.is_set():
+                    return
+                i = pending[-1]
+                pending.clear()
+            learn(i)
+
+    worker = threading.Thread(target=learner, name="learner", daemon=True)
+    worker.start()
+    try:
+        leaders = [a for a in run.history if a.ok]
+        if seed_strategy is not None and not leaders:
+            one(0, seed_strategy)
+        with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
+            futures = []
+            for i in range(1, n + 1):
+                futures.append(pool.submit(one, i, pick_weighted(strategies, rng)))
+                if parallel > 1 and i <= parallel:
+                    time.sleep(0.5)
+            for f in as_completed(futures):
+                f.result()
+    finally:
+        with wake:
+            stop.set()
+            wake.notify()
+        worker.join()
     backlog = getattr(run.learnings, "backlog", None)
     while backlog is not None and (budget_usd is None or spent() < budget_usd):
         before = backlog()
