@@ -155,8 +155,9 @@ def cmd_learnings(run: Run, args) -> None:
                 break
             cost = store.update()
             left = store.backlog()
-            print(f"linked {len(attempts) - len(left[0])}, concluded {len(ideas) - len(left[1])} | "
-                  f"backlog {len(left[0])} + {len(left[1])} | ${cost:.3f} (total ${store.cost():.3f})",
+            print(f"linked {len(attempts) - len(left[0])} | {len(store.nodes('idea'))} ideas | "
+                  f"backlog {len(left[0])} attempts + {len(left[1])} ideas | ${cost:.3f} "
+                  f"(total ${store.cost():.3f})",
                   flush=True)
             if left == (attempts, ideas):
                 break

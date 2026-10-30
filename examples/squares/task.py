@@ -230,13 +230,15 @@ def main(argv: list[str]) -> None:
     if cmd == "loop":
         n = int(argv[1]) if len(argv) > 1 else 4
         parallel = int(argv[2]) if len(argv) > 2 else 1
+        budget = float(argv[4]) if len(argv) > 4 else None
         model = argv[3] if len(argv) > 3 else "haiku"
         tiers = Tiers(default=ClaudeLLM(model="haiku"))
         run.learnings = IdeaGraph(run, llm=tiers)
         toolkit = run.toolkit(agent=ClaudeCode(model=model), llm=tiers)
         strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
                       (AgentAttempt(mode="cross"), 1)]
-        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel)
+        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel,
+             budget_usd=budget)
         return
     raise SystemExit(f"unknown command {cmd!r}")
 
