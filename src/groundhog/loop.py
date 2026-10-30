@@ -4,10 +4,12 @@ workers in parallel, a spend limit. It only schedules; strategies do the work.
 there is work to do, so they never take an attempt slot. After every attempt the
 run's learnings store updates itself; at the end it works off its backlog.
 A strategy that holds its attempt open returns a dict with `held` and `cost_usd`.
+Every process the loop starts gets a share of the cores for its maths threads.
 """
 
 from __future__ import annotations
 
+import os
 import random
 import threading
 import time
@@ -22,8 +24,9 @@ from groundhog.core.views import score_text
 
 def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int,
          seed_strategy: Any = None, parallel: int = 1, budget_usd: Optional[float] = None,
-         between: Sequence[Any] = (),
+         between: Sequence[Any] = (), threads: Optional[int] = None,
          rng: Optional[random.Random] = None, out: Callable[[str], None] = safe_print) -> list[Attempt]:
+    cap_threads(threads or max(1, (os.cpu_count() or 1) // max(1, parallel)))
     rng = rng or getattr(toolkit, "rng", None) or random.Random()
     if getattr(toolkit, "rng", None) is None:
         toolkit.rng = rng
@@ -98,6 +101,14 @@ def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int
             break
     out(f"loop done: {len(made)} attempts, ${spent():.3f}, {time.monotonic() - t0:.0f}s")
     return made
+
+
+def cap_threads(n: int) -> None:
+    """numpy and scipy each reserve buffers for every BLAS thread at import: 1.5 GB per
+    process on 32 cores, so thirty idle solver processes fill the Windows commit limit.
+    A value already in the environment wins."""
+    for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(var, str(n))
 
 
 def _line(run: Run, i: int, n: int, a: Attempt, secs: float, spent: float) -> str:

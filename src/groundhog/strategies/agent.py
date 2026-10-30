@@ -7,6 +7,12 @@ Modes:
   refine  build on a selected prior; keep its core direction
   fresh   start from the seed files with a new core direction
   cross   build on a prior, with a second attempt from another family to read
+
+Exposure sets what the agent sees of the run, apart from the files its mode gives it:
+  full    the leaderboard, the learnings map and the run tools (attempts, show, learnings)
+  blind   none of these, so repeated sessions find ideas without the run's bias.
+          The local sandbox does not confine the shell, so a blind agent is only told
+          not to read the rest of the run.
 """
 
 from __future__ import annotations
@@ -37,6 +43,7 @@ class AgentConfig(Config):
     rounds: int = param(3, "work rounds per session; each later round resumes it to try another idea")
     reflect: bool = param(True, "resume the session once to write notes")
     max_families: int = param(8, "how many existing directions a fresh attempt is shown")
+    exposure: str = param("full", "full | blind: what the agent sees of the run (see the module doc)")
     on_failure: str = param("open", "open: hold a stopped session's attempt for close or resume | commit: commit it as failed")
 
 
@@ -53,8 +60,7 @@ WORK = """\
 - `{core}` holds the core direction: the one idea this line of attempts follows, in 1-5 lines.
 - Use the `eval` tool to measure your work. It runs the evaluation ladder up to the working stage `{stage}`. Draft scores are noisy; small differences may not be real.
 - Use `note "..."` to report what you tried, what you saw and what you think, as you go. Report facts with numbers.
-- Use `learnings` to read what the run knows: `learnings <idea>` shows one idea with its evidence.
-- Use the session: try several ideas in turn, measure each, keep the best version in the workspace.
+{run_rules}- Use the session: try several ideas in turn, measure each, keep the best version in the workspace.
   Stop when you run out of promising ideas, not after the first improvement.
 - You have about {minutes} minutes. At the limit the session is killed and the attempt fails.
   Write a valid candidate early. Make long computations save their best result into the
@@ -73,6 +79,12 @@ Continue in the same workspace. First make sure the candidate files hold a valid
 candidate and measure it with `eval`. Then improve it if time allows.
 You have about {minutes} minutes. Finish with a short summary.
 """
+
+FULL_RULES = "- Use `learnings` to read what the run knows: `learnings <idea>` shows one idea with its evidence.\n"
+BLIND_RULES = ("- Work only from the task, your workspace and the files this job names. "
+               "Do not read other directories of the run.\n")
+RUN_TOOLS = ("attempts", "show", "learnings")
+
 
 REFLECT = """\
 Before this attempt is committed: report what this attempt tried, what you saw and what you
@@ -153,7 +165,7 @@ class AgentAttempt(Strategy):
         return prior, (others[0] if others else None)
 
     def open(self, run, prior: Optional[Attempt], other: Optional[Attempt], cfg: AgentConfig) -> Workspace:
-        meta = {"mode": cfg.mode, "strategy": f"agent-{cfg.mode}"}
+        meta = {"mode": cfg.mode, "strategy": f"agent-{cfg.mode}", "exposure": cfg.exposure}
         if other is not None:
             meta["other"] = other.id
         return run.start(parent=prior.id if prior else None, producer=f"agent-{cfg.mode}",
@@ -168,6 +180,11 @@ class AgentAttempt(Strategy):
 
     def job(self, run, ws: Workspace, prior: Optional[Attempt], other: Optional[Attempt],
             refs: list[Path], cfg: AgentConfig) -> str:
+        if prior is None and blind(cfg):
+            return (f"Start a NEW approach from the seed files.\n"
+                    f"First write `{CORE_DIRECTION}` with your direction, then implement it and improve it.\n"
+                    f"Write the idea only, in 1-3 lines: no parameter values or tuning details. Later "
+                    f"attempts keep this text unchanged while they tune the details.")
         if prior is None:
             families = run.views().families()
             dirs = [run.history.get(root).core_direction for root in list(families)[: cfg.max_families]]
@@ -189,6 +206,12 @@ class AgentAttempt(Strategy):
         return text
 
     def goal(self, run, ws: Workspace, job: str, cfg: AgentConfig) -> str:
+        work = WORK.format(task=run.task.name, context=run.task.context.strip(), job=job,
+                           candidate=", ".join(run.task.candidate), core=CORE_DIRECTION,
+                           stage=run.working_stage, minutes=round(cfg.timeout_s / 60),
+                           run_rules=BLIND_RULES if blind(cfg) else FULL_RULES)
+        if blind(cfg):
+            return work
         board = ranking_text(run, 8)
         learn = str(run.learnings.get())
         prior = run.history.get(ws.parent) if ws.parent else None
@@ -199,14 +222,14 @@ class AgentAttempt(Strategy):
                 learn += f"\n\nIdeas attempt {prior.short} used:\n" + "\n".join(
                     f"- [{n.key}] {n.fields.get('name', '')}: {first_line(n.fields.get('learning') or n.text, 200)}"
                     for n in ideas.values())
-        return WORK.format(task=run.task.name, context=run.task.context.strip(), job=job,
-                           candidate=", ".join(run.task.candidate), core=CORE_DIRECTION,
-                           stage=run.working_stage, minutes=round(cfg.timeout_s / 60)) + f"\n## Leaderboard\n{board}\n\n## Learnings\n{learn}\n"
+        return work + f"\n## Leaderboard\n{board}\n\n## Learnings\n{learn}\n"
 
     def spec(self, toolkit: Any, ws: Workspace, goal: str, refs: list[Path], cfg: AgentConfig,
              session_id: Optional[str] = None, resume: bool = False) -> AgentSpec:
-        return AgentSpec(goal=goal, workspace=ws.path, readable=refs,
-                         tools=attempt_tools(toolkit.run, ws), model=cfg.model, effort=cfg.effort,
+        tools = attempt_tools(toolkit.run, ws)
+        if blind(cfg):
+            tools = [t for t in tools if t.name not in RUN_TOOLS]
+        return AgentSpec(goal=goal, workspace=ws.path, readable=refs, tools=tools, model=cfg.model, effort=cfg.effort,
                          budget_usd=cfg.budget_usd, timeout_s=cfg.timeout_s,
                          session_id=session_id, resume=resume, on_event=self.recorder(ws))
 
@@ -259,3 +282,9 @@ class AgentAttempt(Strategy):
             return ws.commit(status=FAILED, failure=reason, name=first_line(ws.core_direction(), 60) or None)
         ws.hold(reason)
         return {"held": ws.label, "reason": reason, "cost_usd": ws.log.total_cost()}
+
+
+def blind(cfg: AgentConfig) -> bool:
+    if cfg.exposure not in ("full", "blind"):
+        raise ValueError(f"unknown exposure {cfg.exposure!r}: full | blind")
+    return cfg.exposure == "blind"

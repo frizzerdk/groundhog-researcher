@@ -6,6 +6,7 @@ Ladder: smoke (20 images) -> val (2,000 held-out training images) -> test
 
     python task.py prepare          # download once, write data/*.npz
     python task.py loop 6 2         # 6 agent attempts, 2 in parallel (Claude Haiku)
+    python task.py loop 30 2 1 blind runs/blind   # $1 cap, blind agents, own run dir
     python task.py status
 """
 
@@ -139,7 +140,7 @@ def main(argv: list[str]) -> None:
 
     cmd = argv[0] if argv else "status"
     prepare()
-    run = Run(task, HERE, working_stage="val")
+    run = Run(task, HERE / argv[5] if cmd == "loop" and len(argv) > 5 else HERE, working_stage="val")
     if cmd == "prepare":
         return
     if cmd == "status":
@@ -149,13 +150,15 @@ def main(argv: list[str]) -> None:
         n = int(argv[1]) if len(argv) > 1 else 4
         parallel = int(argv[2]) if len(argv) > 2 else 1
         budget = float(argv[3]) if len(argv) > 3 else None
+        exposure = argv[4] if len(argv) > 4 else "full"
         tiers = Tiers(default=ClaudeLLM(model="haiku"))
         run.learnings = IdeaGraph(run, llm=tiers)
         toolkit = run.toolkit(agent=ClaudeCode(model="haiku"), llm=tiers)
-        strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
-                      (AgentAttempt(mode="cross"), 1)]
-        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel,
-             budget_usd=budget)
+        strategies = [(AgentAttempt(mode="refine", exposure=exposure), 3),
+                      (AgentAttempt(mode="fresh", exposure=exposure), 1),
+                      (AgentAttempt(mode="cross", exposure=exposure), 1)]
+        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh", exposure=exposure),
+             parallel=parallel, budget_usd=budget)
         return
     raise SystemExit(f"unknown command {cmd!r}")
 

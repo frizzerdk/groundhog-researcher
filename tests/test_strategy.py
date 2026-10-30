@@ -1,4 +1,5 @@
 import json
+import os
 import random
 import threading
 from pathlib import Path
@@ -236,3 +237,40 @@ def test_call_time_mode_override_names_the_producer(run, toolkit):
     a = AgentAttempt(mode="refine", reflect=False, rounds=1)(toolkit, {"mode": "fresh"})
     assert a.meta["mode"] == "fresh"
     assert a.producer == "agent-fresh"
+
+
+def test_blind_exposure_hides_the_run(run, toolkit):
+    make_attempt(run, value=0.6, direction="nearest neighbour")
+    AgentAttempt(mode="fresh", reflect=False, rounds=1, exposure="blind")(toolkit)
+    a = AgentAttempt(mode="refine", reflect=False, rounds=1, exposure="blind")(toolkit)
+    fresh, refine = toolkit.agent.specs
+    assert "nearest neighbour" not in fresh.goal and "Start a NEW approach" in fresh.goal
+    assert "Improve on attempt #" in refine.goal
+    for spec in (fresh, refine):
+        assert "## Leaderboard" not in spec.goal and "## Learnings" not in spec.goal
+        assert "Do not read other directories" in spec.goal
+        assert {t.name for t in spec.tools} == {"eval", "note", "direction-change"}
+    assert a.meta["exposure"] == "blind"
+
+
+def test_full_exposure_shows_the_run(run, toolkit):
+    make_attempt(run, value=0.6)
+    AgentAttempt(mode="refine", reflect=False, rounds=1)(toolkit)
+    [spec] = toolkit.agent.specs
+    assert "## Leaderboard" in spec.goal and "## Learnings" in spec.goal
+    assert {"attempts", "show", "learnings"} <= {t.name for t in spec.tools}
+
+
+def test_unknown_exposure_is_refused(run, toolkit):
+    out = AgentAttempt(mode="fresh", reflect=False, rounds=1, exposure="half")(toolkit)
+    assert "unknown exposure" in out["reason"]
+
+
+def test_cap_threads_keeps_a_value_already_set(monkeypatch):
+    from groundhog.loop import cap_threads
+
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "2")
+    cap_threads(8)
+    assert os.environ["OMP_NUM_THREADS"] == "8" and os.environ["OPENBLAS_NUM_THREADS"] == "2"
