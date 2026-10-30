@@ -124,11 +124,13 @@ class InProcessRunner:
 
 
 class SubprocessRunner:
-    """Runs one stage in `python -m groundhog.core.evalworker`. Needs `task.source`."""
+    """Runs one stage in `python -m groundhog.core.evalworker`. Needs `task.source`.
+    memory_mb caps what the stage process may commit (see limit_memory)."""
 
-    def __init__(self, python: Optional[str] = None, task_attr: str = "task"):
+    def __init__(self, python: Optional[str] = None, task_attr: str = "task", memory_mb: Optional[int] = None):
         self.python = python or sys.executable
         self.task_attr = task_attr
+        self.memory_mb = memory_mb
 
     def run_stage(self, task: Task, stage: Stage, candidate: Path, seed: int, workdir: Path) -> dict:
         if task.source is None:
@@ -140,7 +142,7 @@ class SubprocessRunner:
         path = os.pathsep.join(p for p in (pkg_root, os.environ.get("PYTHONPATH", "")) if p)
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": path}
         try:
-            r = run_killable(cmd, stage.timeout_s, text=True, encoding="utf-8",
+            r = run_killable(cmd, stage.timeout_s, memory_mb=self.memory_mb, text=True, encoding="utf-8",
                              errors="replace", env=env, cwd=str(workdir))
         except subprocess.TimeoutExpired:
             return {"values": {}, "errors": [f"timeout after {stage.timeout_s}s"]}

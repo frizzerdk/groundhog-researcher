@@ -22,8 +22,13 @@ from groundhog.base.task import Data, Output, Split, Stage, StageFailed, Task
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 PER_DIGIT = 5
+AGENT_MB, EVAL_MB = 8192, 6144
+MACHINE = (f"Machine: one NVIDIA RTX 4090 (24 GB), shared with other running attempts. torch can use it\n"
+           f"(CUDA); keep to 3 GB of GPU memory: call torch.cuda.set_per_process_memory_fraction(0.12) first.\n"
+           f"Your session and the programs it starts may use {AGENT_MB // 1024} GB of RAM in total, one eval\n"
+           f"{EVAL_MB // 1024} GB; past that an allocation fails with MemoryError.\n")
 
-CONTEXT = """\
+CONTEXT = f"""\
 Classify handwritten digits (MNIST, 28x28 grayscale, flattened to 784 values in [0, 1])
 using only 50 labeled training images: 5 per digit.
 
@@ -33,8 +38,8 @@ Write `solution.py` with a function `run(train_data, time_limit)`:
   final stage). Scale the effort with it, but keep the same method.
 - Return a callable `predict(X)` that maps an (N, 784) array to N integer labels.
 
-Allowed imports: numpy, scikit-learn, and the Python standard library. No downloads, no other data.
-Ideas that work with few samples: augmentation (shifts, small rotations), better distances,
+Allowed imports: numpy, scikit-learn, torch, and the Python standard library. No downloads, no other data.
+{MACHINE}Ideas that work with few samples: augmentation (shifts, small rotations), better distances,
 prototypes, feature extraction. Do not fit on the inputs given to predict (no transduction).
 """
 
@@ -131,16 +136,19 @@ task = Task(
 
 def main(argv: list[str]) -> None:
     from groundhog.agents.claude_code import ClaudeCode, ClaudeLLM
+    from groundhog.core.evaluate import SubprocessRunner
     from groundhog.core.run import Run
     from groundhog.core.tools import ranking_text
     from groundhog.loop import loop
     from groundhog.strategies.agent import AgentAttempt
     from groundhog.core.learnings import IdeaGraph
     from groundhog.llms.tiers import Tiers
+    from groundhog.sandboxes.local import LocalSandbox
 
     cmd = argv[0] if argv else "status"
     prepare()
-    run = Run(task, HERE / argv[5] if cmd == "loop" and len(argv) > 5 else HERE, working_stage="val")
+    run = Run(task, HERE / argv[5] if cmd == "loop" and len(argv) > 5 else HERE, working_stage="val",
+              runner=SubprocessRunner(memory_mb=EVAL_MB))
     if cmd == "prepare":
         return
     if cmd == "status":
@@ -153,7 +161,7 @@ def main(argv: list[str]) -> None:
         exposure = argv[4] if len(argv) > 4 else "full"
         tiers = Tiers(default=ClaudeLLM(model="haiku"))
         run.learnings = IdeaGraph(run, llm=tiers)
-        toolkit = run.toolkit(agent=ClaudeCode(model="haiku"), llm=tiers)
+        toolkit = run.toolkit(agent=ClaudeCode(model="haiku", sandbox=LocalSandbox(memory_mb=AGENT_MB)), llm=tiers)
         strategies = [(AgentAttempt(mode="refine", exposure=exposure), 3),
                       (AgentAttempt(mode="fresh", exposure=exposure), 1),
                       (AgentAttempt(mode="cross", exposure=exposure), 1)]

@@ -96,3 +96,13 @@ def test_sandbox_timeout_releases_stdout(tmp_path):
     assert lines == ["up"]
     assert proc.timed_out
     assert time.monotonic() - t0 < 15
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no memory cap")
+def test_memory_cap_holds_for_grandchildren():
+    alloc = ("try:\n    b = bytearray(1500 << 20)\n    print('ok')\n"
+             "except MemoryError:\n    print('MemoryError')")
+    grand = ("import subprocess, sys; "
+             f"print(subprocess.run([sys.executable, '-c', {alloc!r}], capture_output=True, text=True).stdout)")
+    r = run_killable([sys.executable, "-c", grand], 60, memory_mb=1024, text=True)
+    assert r.stdout.strip() == "MemoryError"

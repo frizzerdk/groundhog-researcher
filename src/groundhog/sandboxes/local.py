@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
-from typing import IO
+from typing import IO, Optional
 
 from groundhog.base.sandbox import Sandbox, SandboxProcess, SandboxSpec
-from groundhog.core.util import ProcessScope, bind_to_parent, group_kwargs, kill_tree
+from groundhog.core.util import ProcessScope, bind_to_parent, group_kwargs, kill_tree, limit_memory
 
 
 class _Proc(SandboxProcess):
@@ -56,8 +56,13 @@ class _Proc(SandboxProcess):
 
 
 class LocalSandbox(Sandbox):
+    """memory_mb caps what the process and its children may commit (see limit_memory)."""
+
     name = "local"
     enforced = False
+
+    def __init__(self, memory_mb: Optional[int] = None):
+        self.memory_mb = memory_mb
 
     def start(self, spec: SandboxSpec) -> SandboxProcess:
         scope = ProcessScope()
@@ -65,5 +70,6 @@ class LocalSandbox(Sandbox):
             list(spec.cmd), cwd=str(spec.workdir), env=scope.env({**os.environ, **spec.env}),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1, **group_kwargs())
+        limit_memory(p, self.memory_mb)
         bind_to_parent(p)
         return _Proc(p, spec, scope)

@@ -33,6 +33,11 @@ from groundhog.base.task import Data, Output, Split, Stage, Task  # noqa: E402
 
 N_MAX = 1000
 CACHE = HERE / ".cache"
+AGENT_MB, EVAL_MB = 8192, 6144
+MACHINE = (f"Machine: one NVIDIA RTX 4090 (24 GB), shared with other running attempts. torch can use it\n"
+           f"(CUDA); keep to 3 GB of GPU memory: call torch.cuda.set_per_process_memory_fraction(0.12) first.\n"
+           f"Your session and the programs it starts may use {AGENT_MB // 1024} GB of RAM in total, one eval\n"
+           f"{EVAL_MB // 1024} GB; past that an allocation fails with MemoryError.\n")
 
 
 def grid_L(n: int) -> int:
@@ -66,9 +71,9 @@ but the Kaggle leaders are near a total of 22.1 versus 25.8 for the literature: 
 gain is at large n, from constructions such as tilted strips of squares between grid blocks.
 Small n (2..100) have known optimal or near-optimal packings that are hard to beat.
 
-Write solver code in your workspace (it is kept with the attempt). Python with numpy and
-mpmath: {sys.executable}
-"""
+Write solver code in your workspace (it is kept with the attempt). Python with numpy,
+mpmath and torch: {sys.executable}
+{MACHINE}"""
 
 
 # -- per-file checks, cached by content hash ----------------------------------
@@ -213,17 +218,19 @@ task = Task(
 
 def main(argv: list[str]) -> None:
     from groundhog.agents.claude_code import ClaudeCode, ClaudeLLM
+    from groundhog.core.evaluate import SubprocessRunner
     from groundhog.core.run import Run
     from groundhog.core.tools import ranking_text
     from groundhog.loop import loop
     from groundhog.strategies.agent import AgentAttempt
     from groundhog.core.learnings import IdeaGraph
     from groundhog.llms.tiers import Tiers
+    from groundhog.sandboxes.local import LocalSandbox
 
     if not (HERE / "puzzles.json").exists():
         (HERE / "puzzles.json").write_text(json.dumps({"n": [1, N_MAX]}) + "\n", encoding="utf-8")
     cmd = argv[0] if argv else "status"
-    run = Run(task, HERE, working_stage="certified")
+    run = Run(task, HERE, working_stage="certified", runner=SubprocessRunner(memory_mb=EVAL_MB))
     if cmd == "status":
         print(ranking_text(run, 20))
         return
@@ -234,7 +241,7 @@ def main(argv: list[str]) -> None:
         model = argv[3] if len(argv) > 3 else "haiku"
         tiers = Tiers(default=ClaudeLLM(model="haiku"))
         run.learnings = IdeaGraph(run, llm=tiers)
-        toolkit = run.toolkit(agent=ClaudeCode(model=model), llm=tiers)
+        toolkit = run.toolkit(agent=ClaudeCode(model=model, sandbox=LocalSandbox(memory_mb=AGENT_MB)), llm=tiers)
         strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
                       (AgentAttempt(mode="cross"), 1)]
         loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel,
