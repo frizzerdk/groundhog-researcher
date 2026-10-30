@@ -7,7 +7,7 @@ Ladder: smoke (20 images) -> val (2,000 held-out training images) -> test
     python task.py prepare          # download once, write data/*.npz
     python task.py loop 6 2         # 6 agent attempts, 2 in parallel (Claude Haiku)
     python task.py loop 30 2 1 blind runs/blind   # $1 cap, blind agents, own run dir
-    python task.py status
+    python task.py status [runs/blind]
 """
 
 import importlib.util
@@ -147,8 +147,9 @@ def main(argv: list[str]) -> None:
 
     cmd = argv[0] if argv else "status"
     prepare()
-    run = Run(task, HERE / argv[5] if cmd == "loop" and len(argv) > 5 else HERE, working_stage="val",
-              runner=SubprocessRunner(memory_mb=EVAL_MB))
+    where = {"loop": 5, "status": 1}.get(cmd)
+    path = HERE / argv[where] if where and len(argv) > where else HERE
+    run = Run(task, path, working_stage="val", runner=SubprocessRunner(memory_mb=EVAL_MB))
     if cmd == "prepare":
         return
     if cmd == "status":

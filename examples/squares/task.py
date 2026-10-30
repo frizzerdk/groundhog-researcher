@@ -12,6 +12,8 @@ Kaggle leaderboard uses this same metric, and submitting is a human decision.
     python task.py status
     python task.py loop 4 2         # 4 agent attempts, 2 in parallel (Claude Haiku)
     python task.py loop 4 2 opus    # the same with a stronger agent model
+    python task.py loop 30 2 haiku 1 blind runs/blind   # $1 cap, blind agents, own run dir
+    python task.py status runs/blind
 """
 
 import csv
@@ -230,7 +232,9 @@ def main(argv: list[str]) -> None:
     if not (HERE / "puzzles.json").exists():
         (HERE / "puzzles.json").write_text(json.dumps({"n": [1, N_MAX]}) + "\n", encoding="utf-8")
     cmd = argv[0] if argv else "status"
-    run = Run(task, HERE, working_stage="certified", runner=SubprocessRunner(memory_mb=EVAL_MB))
+    where = {"loop": 6, "status": 1}.get(cmd)
+    path = HERE / argv[where] if where and len(argv) > where else HERE
+    run = Run(task, path, working_stage="certified", runner=SubprocessRunner(memory_mb=EVAL_MB))
     if cmd == "status":
         print(ranking_text(run, 20))
         return
@@ -239,13 +243,15 @@ def main(argv: list[str]) -> None:
         parallel = int(argv[2]) if len(argv) > 2 else 1
         budget = float(argv[4]) if len(argv) > 4 else None
         model = argv[3] if len(argv) > 3 else "haiku"
+        exposure = argv[5] if len(argv) > 5 else "full"
         tiers = Tiers(default=ClaudeLLM(model="haiku"))
         run.learnings = IdeaGraph(run, llm=tiers)
         toolkit = run.toolkit(agent=ClaudeCode(model=model, sandbox=LocalSandbox(memory_mb=AGENT_MB)), llm=tiers)
-        strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
-                      (AgentAttempt(mode="cross"), 1)]
-        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel,
-             budget_usd=budget)
+        strategies = [(AgentAttempt(mode="refine", exposure=exposure), 3),
+                      (AgentAttempt(mode="fresh", exposure=exposure), 1),
+                      (AgentAttempt(mode="cross", exposure=exposure), 1)]
+        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh", exposure=exposure),
+             parallel=parallel, budget_usd=budget)
         return
     raise SystemExit(f"unknown command {cmd!r}")
 
