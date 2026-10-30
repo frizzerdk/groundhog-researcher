@@ -217,7 +217,8 @@ def main(argv: list[str]) -> None:
     from groundhog.core.tools import ranking_text
     from groundhog.loop import loop
     from groundhog.strategies.agent import AgentAttempt
-    from groundhog.strategies.condense import Condense
+    from groundhog.core.learnings import IdeaGraph
+    from groundhog.llms.tiers import Tiers
 
     if not (HERE / "puzzles.json").exists():
         (HERE / "puzzles.json").write_text(json.dumps({"n": [1, N_MAX]}) + "\n", encoding="utf-8")
@@ -230,11 +231,12 @@ def main(argv: list[str]) -> None:
         n = int(argv[1]) if len(argv) > 1 else 4
         parallel = int(argv[2]) if len(argv) > 2 else 1
         model = argv[3] if len(argv) > 3 else "haiku"
-        toolkit = run.toolkit(agent=ClaudeCode(model=model), llm=ClaudeLLM(model="haiku"))
+        tiers = Tiers(default=ClaudeLLM(model="haiku"))
+        run.learnings = IdeaGraph(run, llm=tiers)
+        toolkit = run.toolkit(agent=ClaudeCode(model=model), llm=tiers)
         strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
                       (AgentAttempt(mode="cross"), 1)]
-        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel,
-             between=[Condense()])
+        loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh"), parallel=parallel)
         return
     raise SystemExit(f"unknown command {cmd!r}")
 

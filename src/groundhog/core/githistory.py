@@ -10,7 +10,6 @@ Commit tree:
     <candidate and artifact files>
     .attempt/meta.json      how it was made (status, producer, direction, ...)
     .attempt/log.jsonl      the attempt log
-    .attempt/ledger.jsonl   what was tried, seen and used
     .attempt/blobs.json     large files kept out of git: path -> sha256
 """
 

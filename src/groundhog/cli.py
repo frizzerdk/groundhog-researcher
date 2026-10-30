@@ -54,9 +54,11 @@ def cmd_status(run: Run, args) -> None:
         print("\nopen workspaces:")
         for ws in open_ws:
             print(f"  {ws.label} | {ws.producer} | parent {ws.parent[:10] if ws.parent else '-'} | {ws.path}")
-    learnings = run.learnings.current()
-    if learnings:
-        print(f"\n{len(learnings)} current learnings (ghg learnings)")
+    backlog = getattr(run.learnings, "backlog", None)
+    if backlog is not None:
+        attempts, ideas = backlog()
+        print(f"\nlearnings: {len(run.learnings.nodes('idea'))} ideas | backlog {len(attempts)} attempts "
+              f"to link, {len(ideas)} ideas to conclude | ${run.learnings.cost():.3f} spent (ghg learnings)")
 
 
 def cmd_attempts(run: Run, args) -> None:
@@ -116,8 +118,49 @@ def cmd_trunks(run: Run, args) -> None:
         print(" -> ".join(a.short for a in t))
 
 
+def _thinking_store(run: Run, model: str):
+    """The default store, with every LLM tier on one Claude model."""
+    from groundhog.agents.claude_code import ClaudeLLM
+    from groundhog.core.learnings import IdeaGraph
+    from groundhog.llms.tiers import Tiers
+
+    tiers = Tiers(default=ClaudeLLM(model=model))
+    run.learnings = IdeaGraph(run, llm=tiers)
+    return tiers
+
+
 def cmd_learnings(run: Run, args) -> None:
-    print(run.learnings.render())
+    store = run.learnings
+    op, rest = args.op, args.args
+    if op == "list":
+        print(store.get())
+    elif op == "show":
+        print(store.get(" ".join(rest)))
+    elif op == "search":
+        print(store.search(" ".join(rest)))
+    elif op == "anchor":
+        if len(rest) != 2:
+            raise SystemExit('usage: learnings anchor <name> "<text>"')
+        print(f"anchor {store.anchor(rest[0], rest[1], by=args.by)} set")
+    elif op == "promote":
+        print(f"{store.promote(rest[0], by=args.by)} is an anchor")
+    elif op in ("rebuild", "update"):
+        _thinking_store(run, args.model)
+        store = run.learnings
+        if op == "rebuild":
+            store.rebuild(full=args.full)
+        while True:
+            attempts, ideas = store.backlog()
+            if not attempts and not ideas:
+                break
+            cost = store.update()
+            left = store.backlog()
+            print(f"linked {len(attempts) - len(left[0])}, concluded {len(ideas) - len(left[1])} | "
+                  f"backlog {len(left[0])} + {len(left[1])} | ${cost:.3f} (total ${store.cost():.3f})",
+                  flush=True)
+            if left == (attempts, ideas):
+                break
+        print(store.get())
 
 
 def cmd_stage(run: Run, args) -> None:
@@ -156,9 +199,9 @@ def cmd_draft(run: Run, args) -> None:
     print(outcomes_text(run, _ws(run, args.label).evaluate(args.through)))
 
 
-def cmd_ledger(run: Run, args) -> None:
-    e = _ws(run, args.label).ledger.add(args.kind, args.text, args.measurements)
-    print(f"ledger entry {e['n']} recorded")
+def cmd_note(run: Run, args) -> None:
+    _ws(run, args.label).note(args.text)
+    print("note recorded")
 
 
 def cmd_direction(run: Run, args) -> None:
@@ -194,7 +237,8 @@ def cmd_resume(run: Run, args) -> None:
 
     ws = _ws(run, args.label)
     strategy = AgentAttempt(mode=ws.state["meta"].get("mode", "refine"))
-    out = strategy.resume(run.toolkit(agent=ClaudeCode(model=args.model)), ws.label,
+    tiers = _thinking_store(run, args.model)
+    out = strategy.resume(run.toolkit(agent=ClaudeCode(model=args.model), llm=tiers), ws.label,
                           {"timeout_s": args.minutes * 60})
     if isinstance(out, dict):
         print(f"still held {out['held']}: {out['reason']} | ${out['cost_usd']:.3f}")
@@ -214,7 +258,8 @@ def cmd_loop(run: Run, args) -> None:
     from groundhog.loop import loop
     from groundhog.strategies.agent import AgentAttempt
 
-    toolkit = run.toolkit(agent=ClaudeCode(model=args.model))
+    tiers = _thinking_store(run, args.model)
+    toolkit = run.toolkit(agent=ClaudeCode(model=args.model), llm=tiers)
     strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
                   (AgentAttempt(mode="cross"), 1)]
     loop(run, toolkit, strategies, args.n, seed_strategy=AgentAttempt(mode="fresh"),
@@ -250,7 +295,15 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("trunks", help="improvement chains")
     s.add_argument("--stage")
     s.set_defaults(fn=cmd_trunks)
-    sub.add_parser("learnings", help="current run learnings").set_defaults(fn=cmd_learnings)
+    s = sub.add_parser("learnings", help="the idea graph: list | show <key> | search <words> | "
+                                         "anchor <name> <text> | promote <idea> | update | rebuild [--full]")
+    s.add_argument("op", nargs="?", default="list",
+                   choices=["list", "show", "search", "anchor", "promote", "update", "rebuild"])
+    s.add_argument("args", nargs="*")
+    s.add_argument("--full", action="store_true", help="rebuild: link every attempt again, too")
+    s.add_argument("--model", default="haiku", help="update/rebuild: the model on every LLM tier")
+    s.add_argument("--by", default="driver", help="anchor/promote: who sets it")
+    s.set_defaults(fn=cmd_learnings)
     s = sub.add_parser("stage", help="show or raise the working stage")
     s.add_argument("stage", nargs="?")
     s.set_defaults(fn=cmd_stage)
@@ -267,12 +320,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("label", nargs="?")
     s.add_argument("--through")
     s.set_defaults(fn=cmd_draft)
-    s = a.add_parser("ledger", help="add a ledger entry")
-    s.add_argument("kind", choices=["tried", "saw", "used", "note"])
+    s = a.add_parser("note", help="report what the attempt tried, saw or thinks")
     s.add_argument("text")
-    s.add_argument("measurements", nargs="*")
     s.add_argument("--label")
-    s.set_defaults(fn=cmd_ledger)
+    s.set_defaults(fn=cmd_note)
     s = a.add_parser("direction-change", help="declare a deliberate core-direction change")
     s.add_argument("reason")
     s.add_argument("--label")

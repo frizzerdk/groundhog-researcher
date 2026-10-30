@@ -287,18 +287,21 @@ def main(argv: list[str]) -> None:
         from groundhog.agents.claude_code import ClaudeCode, ClaudeLLM
         from groundhog.loop import loop
         from groundhog.strategies.agent import AgentAttempt
-        from groundhog.strategies.condense import Condense
+        from groundhog.core.learnings import IdeaGraph
+        from groundhog.llms.tiers import Tiers
 
         n = int(argv[1]) if len(argv) > 1 else 2
         parallel = int(argv[2]) if len(argv) > 2 else 1
         model = argv[3] if len(argv) > 3 else "opus"
         run = Run(task, HERE, working_stage="frozen")
-        toolkit = run.toolkit(agent=ClaudeCode(model=model), llm=ClaudeLLM(model="haiku"))
+        tiers = Tiers(default=ClaudeLLM(model="haiku"))
+        run.learnings = IdeaGraph(run, llm=tiers)
+        toolkit = run.toolkit(agent=ClaudeCode(model=model), llm=tiers)
         # One frozen eval takes 10-15 min: a session has time for about four.
         knobs = {"timeout_s": 4 * 3600.0, "rounds": 1}
         strategies = [(AgentAttempt(mode="refine", **knobs), 3), (AgentAttempt(mode="fresh", **knobs), 1)]
         loop(run, toolkit, strategies, n, seed_strategy=AgentAttempt(mode="fresh", **knobs),
-             parallel=parallel, between=[Condense()])
+             parallel=parallel)
         return
     raise SystemExit(f"unknown command {cmd!r}")
 

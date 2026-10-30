@@ -1,6 +1,6 @@
 """One CLI-agent session makes one attempt: select a prior, open a workspace,
-let the agent work with the attempt tools, let it reflect into the ledger,
-commit. A session that stops early (timeout, crash) leaves the attempt open,
+let the agent work with the attempt tools, let it write its notes, commit.
+The run's learnings store derives what the notes show. A session that stops early (timeout, crash) leaves the attempt open,
 with its session id: close it, resume it (`resume`), or abort it.
 
 Modes:
@@ -20,6 +20,7 @@ from typing import Any, Optional, Union
 
 from groundhog.base.agent import AgentEvent, AgentResult, AgentSpec
 from groundhog.base.history import DONE, FAILED, Attempt
+from groundhog.base.learnings import GraphLearnings
 from groundhog.base.strategy import Config, Strategy, param
 from groundhog.core.run import CORE_DIRECTION, Workspace
 from groundhog.core.select import RankWeighted
@@ -34,7 +35,7 @@ class AgentConfig(Config):
     timeout_s: float = param(1800.0, "wall-clock limit for the work session")
     budget_usd: Optional[float] = param(None, "API-equivalent spend limit per session")
     rounds: int = param(3, "work rounds per session; each later round resumes it to try another idea")
-    reflect: bool = param(True, "resume the session once to write the ledger")
+    reflect: bool = param(True, "resume the session once to write notes")
     max_families: int = param(8, "how many existing directions a fresh attempt is shown")
     on_failure: str = param("open", "open: hold a stopped session's attempt for close or resume | commit: commit it as failed")
 
@@ -51,7 +52,8 @@ WORK = """\
 - The candidate is these files in your workspace: {candidate}. Everything else you write is kept as an artifact.
 - `{core}` holds the core direction: the one idea this line of attempts follows, in 1-5 lines.
 - Use the `eval` tool to measure your work. It runs the evaluation ladder up to the working stage `{stage}`. Draft scores are noisy; small differences may not be real.
-- Use `ledger tried "..."` and `ledger saw "..."` to record what you tried and what you observed, as you go.
+- Use `note "..."` to report what you tried, what you saw and what you think, as you go. Report facts with numbers.
+- Use `learnings` to read what the run knows: `learnings <idea>` shows one idea with its evidence.
 - Use the session: try several ideas in turn, measure each, keep the best version in the workspace.
   Stop when you run out of promising ideas, not after the first improvement.
 - You have about {minutes} minutes. At the limit the session is killed and the attempt fails.
@@ -62,7 +64,7 @@ WORK = """\
 
 AGAIN = """\
 Round {round} of {rounds}. Try one more idea that could beat your best result so far.
-Measure it with `eval`. If it is worse, restore your best version. Record it in the ledger.
+Measure it with `eval`. If it is worse, restore your best version. Report it with `note`.
 Finish with a short summary.
 """
 
@@ -73,9 +75,9 @@ You have about {minutes} minutes. Finish with a short summary.
 """
 
 REFLECT = """\
-Before this attempt is committed: record what this attempt tried and what you saw, in the ledger.
-Use `ledger tried "..."` and `ledger saw "..."` (cite measurement ids only if you have them).
-Write facts about this attempt, not advice. Then reply with only a short name for this attempt,
+Before this attempt is committed: report what this attempt tried, what you saw and what you
+think, with `note "..."`. One note per idea you tried, with its numbers. Report facts about this
+attempt; do not give advice. Then reply with only a short name for this attempt,
 at most 8 words with no label in front: the change and its effect,
 for example `HOG features + logistic regression: val 0.77`.
 """
@@ -188,7 +190,15 @@ class AgentAttempt(Strategy):
 
     def goal(self, run, ws: Workspace, job: str, cfg: AgentConfig) -> str:
         board = ranking_text(run, 8)
-        learn = run.learnings.render(limit=30)
+        learn = str(run.learnings.get())
+        prior = run.history.get(ws.parent) if ws.parent else None
+        if prior is not None and isinstance(run.learnings, GraphLearnings):
+            node = run.learnings.node(prior.id)
+            ideas = {n.key: n for n in node.neighbors("link")} if node else {}
+            if ideas:
+                learn += f"\n\nIdeas attempt {prior.short} used:\n" + "\n".join(
+                    f"- [{n.key}] {n.fields.get('name', '')}: {first_line(n.fields.get('learning') or n.text, 200)}"
+                    for n in ideas.values())
         return WORK.format(task=run.task.name, context=run.task.context.strip(), job=job,
                            candidate=", ".join(run.task.candidate), core=CORE_DIRECTION,
                            stage=run.working_stage, minutes=round(cfg.timeout_s / 60)) + f"\n## Leaderboard\n{board}\n\n## Learnings\n{learn}\n"

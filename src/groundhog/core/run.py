@@ -26,7 +26,8 @@ from groundhog.core.evaluate import (SubprocessRunner, StageOutcome, candidate_f
 from groundhog.core.fingerprint import machine
 from groundhog.core.githistory import RECORD_DIR, GitHistory
 from groundhog.core.measurements import FileMeasurementStore, new_id
-from groundhog.core.records import AttemptLog, LearningsStore, Ledger
+from groundhog.core.learnings import IdeaGraph
+from groundhog.core.records import AttemptLog
 from groundhog.core.util import atomic_write, now_iso
 from groundhog.core.views import Views
 
@@ -76,7 +77,7 @@ class Run:
             self._store()
         self.history = history or GitHistory(self.root, self.settings.max_git_bytes)
         self.store = FileMeasurementStore(self.root / "measurements")
-        self.learnings = LearningsStore(self.root / "learnings")
+        self.learnings = IdeaGraph(self)
         self.runner = runner or SubprocessRunner()
         self.listeners = list(listeners)
         self.inflight = self.root / "inflight"
@@ -201,7 +202,6 @@ class Workspace:
         self.state = state
         self.dir = run.inflight / label
         self.log = AttemptLog(self.dir / "log.jsonl", run.listeners)
-        self.ledger = Ledger(self.dir / "ledger.jsonl", run.is_sealed_measurement)
         self.closed = False
 
     @property
@@ -219,6 +219,10 @@ class Workspace:
     def set_meta(self, **kv: Any) -> None:
         self.state["meta"].update(kv)
         atomic_write(self.dir / "state.json", json.dumps(self.state, indent=1, default=repr))
+
+    def note(self, text: str) -> None:
+        """The attempt's own report: what it tried, what it saw, what it thinks."""
+        self.log.log("note", {"text": text})
 
     def declare_new_direction(self, reason: str) -> None:
         """Mark a deliberate change of the inherited core direction."""
@@ -305,6 +309,7 @@ class Workspace:
                    flags=flags, cost_usd=cost, meta=meta),
             [Path(f) for f in files])
         self._close()
+        self.run.learnings.add_attempt(attempt)
         do_measure = self.run.settings.commit_measure if measure is None else measure
         if do_measure and status == DONE:
             self.run.measure(attempt.id, taken_by="commit")

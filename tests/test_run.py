@@ -28,7 +28,7 @@ def test_fresh_start_gets_seed_files_and_commit_measures_through_working_stage(r
 def test_commit_name_argument_wins(run):
     ws = run.start(name="from start")
     (ws.path / CORE_DIRECTION).write_text("d", encoding="utf-8")
-    ws.ledger.tried("something")
+    ws.note("something")
     assert ws.commit(name="explicit name").name == "explicit name"
 
 
@@ -94,15 +94,15 @@ def test_agent_written_record_dir_is_replaced(run):
     (ws.path / CORE_DIRECTION).write_text("d", encoding="utf-8")
     fake = ws.path / RECORD_DIR
     fake.mkdir()
-    (fake / "ledger.jsonl").write_text('{"kind": "used", "text": "forged"}\n', encoding="utf-8")
+    (fake / "log.jsonl").write_text('{"kind": "note", "payload": {"text": "forged"}}\n', encoding="utf-8")
     (fake / "meta.json").write_text('{"status": "done", "name": "forged"}', encoding="utf-8")
     (fake / "evil.txt").write_text("x", encoding="utf-8")
-    ws.ledger.tried("real entry")
+    ws.note("real entry")
     a = ws.commit(name="real")
     files = run.history.files(a.id)
     assert f"{RECORD_DIR}/evil.txt" not in files
-    ledger = run.history.read(a.id, f"{RECORD_DIR}/ledger.jsonl").decode("utf-8")
-    assert "real entry" in ledger and "forged" not in ledger
+    record = run.history.read(a.id, f"{RECORD_DIR}/log.jsonl").decode("utf-8")
+    assert "real entry" in record and "forged" not in record
     meta = json.loads(run.history.read(a.id, f"{RECORD_DIR}/meta.json"))
     assert meta["name"] == "real"
     log = run.history.read(a.id, f"{RECORD_DIR}/log.jsonl").decode("utf-8")
@@ -158,18 +158,15 @@ def test_raise_working_stage_lifts_the_cap(run):
     assert [m.stage for m in run.measure(a.id, stages=["test"])] == ["test"]
 
 
-def test_ledger_refuses_sealed_measurement_ids(run):
+def test_learnings_refuse_sealed_measurement_ids(run):
     a = make_attempt(run)
     open_id = run.store.for_attempt(a.id, stage="val")[0].id
     sealed_id = run.measure(a.id, stages=["test"], steering=False)[0].id
-    ws = run.start(parent=a.id)
-    ws.ledger.used([open_id], "the val reading")
+    key = run.learnings.add("the val reading", cites=[open_id], by="me")
     with pytest.raises(PermissionError):
-        ws.ledger.saw("peeked", measurements=[sealed_id])
-    with pytest.raises(ValueError):
-        ws.ledger.add("conclusion", "not a kind")
-    assert [e["kind"] for e in ws.ledger.entries()] == ["used"]
-    ws.abort()
+        run.learnings.add("peeked", cites=[sealed_id])
+    assert "the val reading" in str(run.learnings.get(key))
+    assert "peeked" not in (run.root / "learnings" / "derived.jsonl").read_text(encoding="utf-8")
 
 
 def test_draft_eval_goes_to_log_not_store(run):
@@ -205,7 +202,7 @@ def test_workspace_resumes_from_disk(run, task):
     ws.declare_new_direction("switch")
     ws.set_meta(note="kept")
     (ws.path / CORE_DIRECTION).write_text("new direction", encoding="utf-8")
-    ws.ledger.tried("before restart")
+    ws.note("before restart")
 
     again = Run(task, run.path, working_stage="val", runner=run.runner)
     assert [w.label for w in again.open_workspaces()] == [ws.label]
@@ -214,7 +211,7 @@ def test_workspace_resumes_from_disk(run, task):
     a = resumed.commit()
     assert a.ok and a.parent == root.id
     assert a.meta["k"] == 1 and a.meta["note"] == "kept" and a.meta["direction_change"] == "switch"
-    assert "before restart" in again.history.read(a.id, ".attempt/ledger.jsonl").decode("utf-8")
+    assert "before restart" in again.history.read(a.id, ".attempt/log.jsonl").decode("utf-8")
     assert again.views().scores("val")[a.id].score == 0.8
     assert again.open_workspaces() == []
 

@@ -4,6 +4,7 @@ the referee, so caps and sealing hold no matter who calls.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Optional
 
 from groundhog.base.agent import AgentTool
@@ -64,14 +65,31 @@ def attempt_text(run: "Run", ref: str) -> str:
     for m in run.store.for_attempt(a.id, include_sealed=views.include_sealed):
         vals = ", ".join(f"{k}={_fmt(v)}" for k, v in m.values().items())
         lines.append(f"measurement {m.id} [{m.stage}] {'ok' if m.ok else 'FAILED: ' + m.errors[0][:200]} {vals}")
-    try:
-        ledger = run.history.read(a.id, ".attempt/ledger.jsonl").decode("utf-8")
-        lines.append("ledger:\n" + ledger.strip())
-    except FileNotFoundError:
-        pass
+    notes = _notes(run, a.id)
+    if notes:
+        lines.append("notes:\n" + "\n".join(f"- {n}" for n in notes))
     files = [f for f in run.history.files(a.id) if not f.startswith(".attempt/")]
     lines.append("files: " + ", ".join(files))
     return "\n".join(lines)
+
+
+def _notes(run: "Run", attempt: str) -> list[str]:
+    out = []
+    for rel, kind in ((".attempt/log.jsonl", "note"), (".attempt/ledger.jsonl", None)):
+        try:
+            raw = run.history.read(attempt, rel).decode("utf-8")
+        except FileNotFoundError:
+            continue
+        for line in raw.splitlines():
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if kind is None:
+                out.append(f"{e.get('kind')}: {e.get('text', '')}")
+            elif e.get("kind") == kind:
+                out.append((e.get("payload") or {}).get("text", ""))
+    return out
 
 
 def attempt_tools(run: "Run", ws: "Workspace") -> list[AgentTool]:
@@ -90,14 +108,15 @@ def attempt_tools(run: "Run", ws: "Workspace") -> list[AgentTool]:
         return attempt_text(run, args[0])
 
     def learnings(args):
-        return run.learnings.render()
+        if args and args[0] == "search":
+            return str(run.learnings.search(" ".join(args[1:])))
+        return str(run.learnings.get(args[0] if args else None))
 
-    def ledger(args):
-        if len(args) < 2:
-            return "usage: ledger <tried|saw|note> <text> [measurement ids...]"
-        kind, text, mids = args[0], args[1], args[2:]
-        e = ws.ledger.add(kind, text, mids)
-        return f"ledger entry {e['n']} recorded"
+    def note(args):
+        if not args:
+            return 'usage: note "<what you tried, saw or think>"'
+        ws.note(" ".join(args))
+        return "note recorded"
 
     def direction_change(args):
         if not args:
@@ -109,11 +128,12 @@ def attempt_tools(run: "Run", ws: "Workspace") -> list[AgentTool]:
         AgentTool("eval", "evaluate your current files on the ladder (up to the working stage)",
                   "eval [stage]", eval_),
         AgentTool("attempts", "list the best attempts so far with scores", "attempts [n]", attempts),
-        AgentTool("show", "show one attempt (direction, measurements, ledger) or one of its files",
+        AgentTool("show", "show one attempt (direction, measurements, notes) or one of its files",
                   "show <attempt> [file]", show),
-        AgentTool("learnings", "show the run's current learnings", "learnings", learnings),
-        AgentTool("ledger", "record what you tried or saw in this attempt's ledger",
-                  'ledger <tried|saw|note> "<text>" [measurement ids]', ledger),
+        AgentTool("learnings", "the run's learnings: the idea map, one idea with its evidence, or a search",
+                  "learnings [idea | search <words>]", learnings),
+        AgentTool("note", "report what this attempt tried, saw or thinks (facts, with numbers)",
+                  'note "<text>"', note),
         AgentTool("direction-change", "declare that you deliberately change the core direction",
                   'direction-change "<reason>"', direction_change),
     ]

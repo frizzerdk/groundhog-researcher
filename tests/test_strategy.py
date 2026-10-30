@@ -14,7 +14,7 @@ from groundhog.strategies.agent import REFLECT, AgentAttempt
 
 
 class FakeAgent(AgentBackend):
-    """Edits solution.py, calls the eval and ledger tools host-side, reports cost via events."""
+    """Edits solution.py, calls the eval and note tools host-side, reports cost via events."""
 
     name = "fake"
 
@@ -36,11 +36,11 @@ class FakeAgent(AgentBackend):
             n = self._n
         tools = {t.name: t for t in spec.tools}
         if spec.resume and spec.goal == REFLECT:
-            tools["ledger"].fn(["saw", "reflection: value went up"])
+            tools["note"].fn(["reflection: value went up"])
             spec.on_event(AgentEvent("result", {"ok": True}, cost_usd=self.cost))
             return AgentResult(ok=True, text="reflected: raised VALUE", session_id=spec.session_id)
         if spec.resume:
-            tools["ledger"].fn(["tried", "another round"])
+            tools["note"].fn(["another round"])
             spec.on_event(AgentEvent("result", {"ok": True}, cost_usd=self.cost))
             return AgentResult(ok=True, text="round done", session_id=spec.session_id)
         if self.error:
@@ -52,7 +52,7 @@ class FakeAgent(AgentBackend):
         if not (ws / CORE_DIRECTION).exists():
             (ws / CORE_DIRECTION).write_text(f"direction number {n}\n", encoding="utf-8")
         self.tool_outputs.append(tools["eval"].fn([]))
-        tools["ledger"].fn(["tried", f"set VALUE to {self.value}"])
+        tools["note"].fn([f"set VALUE to {self.value}"])
         spec.on_event(AgentEvent("text", {"text": "working"}))
         spec.on_event(AgentEvent("result", {"ok": self.ok}, cost_usd=self.cost))
         return AgentResult(ok=self.ok, text="set VALUE", error="" if self.ok else "the CLI crashed",
@@ -74,9 +74,9 @@ def toolkit(run):
     return kit(run)
 
 
-def ledger_of(run, a):
-    raw = run.history.read(a.id, ".attempt/ledger.jsonl").decode("utf-8")
-    return [json.loads(line) for line in raw.splitlines()]
+def notes_of(run, a):
+    raw = run.history.read(a.id, ".attempt/log.jsonl").decode("utf-8")
+    return [e["payload"]["text"] for e in map(json.loads, raw.splitlines()) if e["kind"] == "note"]
 
 
 def test_fresh_attempt(run, toolkit):
@@ -84,7 +84,7 @@ def test_fresh_attempt(run, toolkit):
     assert a.status == DONE and a.parent is None and a.producer == "agent-fresh"
     assert a.core_direction == "direction number 1"
     assert a.meta["mode"] == "fresh"
-    assert [e["kind"] for e in ledger_of(run, a)] == ["tried", "saw"]
+    assert len(notes_of(run, a)) == 2
     assert a.cost_usd == pytest.approx(0.5)
     assert run.views().scores("val")[a.id].score == 0.9
     out = toolkit.agent.tool_outputs[0]
@@ -109,7 +109,7 @@ def test_refine_builds_on_selected_prior(run, toolkit):
     assert a.cost_usd == pytest.approx(0.25)
     assert len(toolkit.agent.specs) == 1
     assert f"Improve on attempt #{high.seq}" in toolkit.agent.specs[0].goal
-    assert [e["kind"] for e in ledger_of(run, a)] == ["tried"]
+    assert len(notes_of(run, a)) == 1
 
 
 def test_refine_with_empty_history_starts_fresh(run, toolkit):
@@ -177,7 +177,7 @@ def test_resume_continues_the_held_session_then_commits(run, toolkit):
     assert again.resume and again.session_id == first.session_id and "stopped" in again.goal
     assert reflect.goal == REFLECT
     assert a.status == DONE and a.cost_usd == pytest.approx(0.75)
-    assert [e["kind"] for e in ledger_of(run, a)] == ["tried", "tried", "saw"]
+    assert len(notes_of(run, a)) == 3
     assert run.open_workspaces() == []
 
 
@@ -228,7 +228,7 @@ def test_rounds_resume_the_session_before_reflecting(run, toolkit):
     work, *later = toolkit.agent.specs
     assert len(later) == 3 and all(s.resume and s.session_id == work.session_id for s in later)
     assert later[-1].goal == REFLECT and later[0].goal.startswith("Round 2 of 3")
-    assert [e["kind"] for e in ledger_of(run, a)] == ["tried", "tried", "tried", "saw"]
+    assert len(notes_of(run, a)) == 4
     assert a.cost_usd == pytest.approx(1.0)
 
 

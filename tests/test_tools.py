@@ -31,9 +31,9 @@ def test_attempt_tools(run):
     assert t["show"]([a.id, "solution.py"]) == "VALUE = 0.4\n"
     assert t["show"]([]).startswith("usage")
 
-    assert t["ledger"](["tried", "bigger VALUE"]) == "ledger entry 1 recorded"
-    assert t["ledger"](["tried"]).startswith("usage")
-    assert ws.ledger.entries()[0]["text"] == "bigger VALUE"
+    assert t["note"](["bigger", "VALUE"]) == "note recorded"
+    assert t["note"]([]).startswith("usage")
+    assert [e["payload"]["text"] for e in ws.log.events() if e["kind"] == "note"] == ["bigger VALUE"]
 
     assert "declared" in t["direction-change"](["new", "idea"])
     assert ws.state["direction_change"] == "new idea"

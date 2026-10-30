@@ -1,7 +1,8 @@
 """The simple loop: weighted strategy rotation, optional seed strategy, a few
 workers in parallel, a spend limit. It only schedules; strategies do the work.
-`between` strategies (e.g. Condense) run after every attempt and decide
-themselves whether there is work to do, so they never take an attempt slot.
+`between` strategies run after every attempt and decide themselves whether
+there is work to do, so they never take an attempt slot. After every attempt the
+run's learnings store updates itself; at the end it works off its backlog.
 A strategy that holds its attempt open returns a dict with `held` and `cost_usd`.
 """
 
@@ -62,7 +63,18 @@ def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int
         if isinstance(a, Attempt):
             for s in between:
                 call(i, s)
+            learn(i)
         return a
+
+    def learn(i: int) -> None:
+        try:
+            cost = run.learnings.update()
+        except Exception as e:
+            out(f"[{i}/{n}] learnings update crashed: {type(e).__name__}: {e}")
+            return
+        if cost:
+            with lock:
+                side_cost.append(cost)
 
     leaders = [a for a in run.history if a.ok]
     if seed_strategy is not None and not leaders:
@@ -76,6 +88,14 @@ def loop(run: Run, toolkit: Any, strategies: Sequence[tuple[Any, float]], n: int
                 time.sleep(0.5)
         for f in as_completed(futures):
             f.result()
+    backlog = getattr(run.learnings, "backlog", None)
+    while backlog is not None and (budget_usd is None or spent() < budget_usd):
+        before = backlog()
+        if not any(before):
+            break
+        learn(n)
+        if backlog() == before:
+            break
     out(f"loop done: {len(made)} attempts, ${spent():.3f}, {time.monotonic() - t0:.0f}s")
     return made
 
