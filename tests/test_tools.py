@@ -7,7 +7,7 @@ from conftest import make_attempt
 from groundhog.core.run import CapError
 from groundhog.core.select import RankWeighted
 from groundhog.core.toolkit import Toolkit
-from groundhog.core.tools import attempt_tools, first_line, ranking_text
+from groundhog.core.tools import _files_text, attempt_tools, first_line, ranking_text
 
 
 def tools_for(run, ws):
@@ -43,6 +43,12 @@ def test_attempt_tools(run):
 
 def test_ranking_text_without_scores(run):
     assert ranking_text(run) == "(no scored attempts at stage val)"
+
+
+def test_files_text_groups_folders():
+    files = ["solution.py"] + [f"packings/n{i:04d}.csv" for i in range(500)]
+    assert _files_text(files) == "solution.py, packings/ (500 files)"
+    assert _files_text([f"f{i}.py" for i in range(45)], limit=40).endswith("f39.py, ... 5 more")
 
 
 def test_first_line():

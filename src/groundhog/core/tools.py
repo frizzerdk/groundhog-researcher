@@ -69,8 +69,20 @@ def attempt_text(run: "Run", ref: str) -> str:
     if notes:
         lines.append("notes:\n" + "\n".join(f"- {n}" for n in notes))
     files = [f for f in run.history.files(a.id) if not f.startswith(".attempt/")]
-    lines.append("files: " + ", ".join(files))
+    lines.append("files: " + _files_text(files))
     return "\n".join(lines)
+
+
+def _files_text(files: list[str], limit: int = 40) -> str:
+    """Folders count their files, so an attempt with thousands of files stays one short line."""
+    groups: dict[str, int] = {}
+    for f in files:
+        top = f.split("/", 1)[0] + "/" if "/" in f else f
+        groups[top] = groups.get(top, 0) + 1
+    shown = [f"{g} ({n} files)" if g.endswith("/") else g for g, n in list(groups.items())[:limit]]
+    if len(groups) > limit:
+        shown.append(f"... {len(groups) - limit} more")
+    return ", ".join(shown)
 
 
 def _notes(run: "Run", attempt: str) -> list[str]:
