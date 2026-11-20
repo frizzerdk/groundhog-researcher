@@ -6,19 +6,9 @@
 
 *They called it Groundhog Day. But what was the groundhog doing? Running experiments. Keeping notes. Getting better, one iteration at a time.*
 
-You define a task. Groundhog runs coding agents on it in a loop. Each agent session makes one attempt, measures it, and reports what it tried. Every attempt is kept, and the run learns from all of them.
+Tell the groundhog how to measure your code, and let it iterate overnight. Wake up to a better solution, and to a full record of everything it tried on the way.
 
-```
- task.py                 the loop                          the record (.groundhog/)
-+-----------+     +----------------------+     +-------------------------------------+
-| data      |     | pick a strategy:     |     | attempts      a git history         |
-| context   | --> |  refine/fresh/cross  | --> | measurements  readings, per stage   |
-| stages    |     | one agent session    |     | learnings     an idea graph         |
-+-----------+     | = one attempt        |     +-------------------------------------+
-                  +----------------------+                      |
-                             ^                                  |
-                             +--- ranking + learnings ----------+
-```
+You bring a task: data, a function that measures a solution, and a few lines about the goal. Groundhog runs the coding agents you already have in a loop. Each session is one attempt: it writes code, measures it, and notes what it learned. The next one builds on the best work and those notes.
 
 ## Install
 
@@ -26,9 +16,9 @@ You define a task. Groundhog runs coding agents on it in a loop. Each agent sess
 uv tool install groundhog-researcher
 ```
 
-You get the `groundhog` command (alias `ghg`). The package has no Python dependencies.
+This gives you the `groundhog` command (alias `ghg`). No Python dependencies.
 
-You also need **one agent CLI**, installed and signed in:
+You also need one agent CLI, installed and signed in:
 
 | Backend | CLI | Default model | Cost reported |
 |---|---|---|---|
@@ -38,35 +28,61 @@ You also need **one agent CLI**, installed and signed in:
 | `antigravity` | Google Antigravity CLI (`agy`) | `gemini-3.8-flash-low` | none (tokens only) |
 | `opencode` | OpenCode (`opencode`) | OpenCode's own default | USD, when the provider gives it |
 
-One backend does the whole run: the agent sessions and the learnings.
+One backend carries the whole run: the agent sessions and the learnings.
 
 ## Quick start
 
 ```bash
-groundhog init my_task          # writes my_task/task.py and a small data set
+groundhog backends --check      # which agent CLIs answer on this machine?
+groundhog init my_task          # a starter task.py and a small data set
 cd my_task
-groundhog backends --check      # which agent CLIs answer on this machine
-groundhog stage val             # rank attempts on the val stage
+groundhog stage val             # rank attempts on the "val" stage
 groundhog loop 5                # five agent attempts
-groundhog status                # the ranking
+groundhog status                # see how it went
 ```
 
-The starter task is a small curve fit. It needs only the standard library, so the loop works at once. Replace its data, context and stages with your problem.
+The starter task is a small curve fit that needs only the standard library. Replace its data, context and stages with your problem.
 
-**Choose a backend or a model:**
+`groundhog status` after three attempts on the MNIST example (shortened):
+
+```
+task mnist-50 | working stage val | 3 attempts
+stage val: rank | attempt | score (spread, n) | name | direction
+  1 | #2 b864024 | 0.9495 (+-0, n=1) | Contrastive SupCon ensemble with prototypes | Self-supervised contrastive ...
+  2 | #1 7dd330a | 0.9465 (+-0, n=1) | Residual CNN ensemble + affine Mixup TTA    | Ensemble of deep convolutional ...
+  3 | #3 ecd8cd2 | 0.9455 (+-0, n=1) | Rotational center-weighted TTA ResNet       | Ensemble of deep convolutional ...
+
+learnings: 6 ideas | backlog 0 attempts to link, 0 ideas to conclude
+```
+
+### Pick a backend or a model
 
 ```bash
 groundhog loop 5 --backend copilot
 groundhog loop 5 --backend codex --model gpt-6-luna
-export GROUNDHOG_BACKEND=copilot      # used when no --backend is given
-export GROUNDHOG_MODEL=auto           # used when no --model is given
+
+export GROUNDHOG_BACKEND=copilot      # your default backend
+export GROUNDHOG_MODEL=auto           # your default model
 ```
 
-With no choice, groundhog uses the first backend it finds, in the order of the table.
+With no choice, groundhog uses the first backend it finds, in table order.
 
-## A task
+## Core concepts
 
-A task is one file, `task.py`, with a `Task` named `task`:
+| Concept | What it is |
+|---|---|
+| **Task** | Your problem: data, context, and a ladder of evaluation stages. |
+| **Candidate** | The files that make up one solution. You say which files count. |
+| **Stage** | One evaluation step. It returns readings (raw numbers), not a verdict. |
+| **Scorer** | Turns a stage's readings into a score. You can change it later and run nothing again. |
+| **Attempt** | One try: its files, its log and its notes. Never changed after it is recorded. |
+| **Strategy** | What makes an attempt. The built-in one runs an agent to refine, start fresh, or cross two ideas. |
+| **Learnings** | An idea graph the run builds from the attempts' notes: what was tried, and how it went. |
+| **Toolkit** | What a strategy gets to work with: the run, an agent, an LLM. |
+
+## Write a task
+
+A task is one file, `task.py`, that defines a `Task` named `task`:
 
 ```python
 from pathlib import Path
@@ -100,29 +116,58 @@ task = Task(
 )
 ```
 
-- **Readings, then scores.** A stage returns readings (a dict). Its scorer turns readings into a score; higher is better. Scores are computed when you look and are never stored. You can change a scorer later and run nothing again.
-- **The ladder.** Stages run in order, cheap first. Raise `StageFailed("reason")` to stop the ladder for a candidate.
-- **The working stage** is the stage attempts are ranked on. A run starts on the first stage. `groundhog stage val` raises it.
-- **Test readings are sealed.** A `test=True` split does not appear in the ranking or to the agents. Read it with `groundhog eval #3 --final --through test`.
+- **Stages return readings, scorers read them.** The scorer turns readings into one score; higher is better. Scores are never stored, so you can change a scorer and re-rank the whole history with no new runs.
+- **The ladder goes from cheap to expensive.** A broken candidate then fails in seconds. Raise `StageFailed("reason")` to stop the ladder.
+- **The working stage is where attempts are ranked.** A run starts on the first stage. `groundhog stage val` raises it. Agents cannot evaluate above it.
+- **Test data stays out of the loop.** Readings on a `test=True` split are sealed from the ranking and the agents' tools. Read them with `groundhog eval #3 --final --through test`.
 
 `examples/mnist/task.py` is a complete task with real data, time limits and a memory cap.
 
-## What a run does
+## What happens in a run
 
-`groundhog loop N` makes N attempts. Each attempt is one agent session of one kind:
+```
+my_task/
+    task.py                 your task
+    data/
+    .groundhog/             everything the run records
+        history.git         every attempt, as a git commit
+        measurements/       readings per attempt and stage (test readings apart, sealed)
+        learnings/          the idea graph
+        inflight/           attempts that are open right now
+```
+
+`groundhog loop N` repeats these steps N times:
+
+1. **Pick a strategy.** By default: refine three times in five, fresh once, cross once.
+2. **Pick a prior.** An earlier attempt to build on; better-ranked ones are picked more often.
+3. **Run one agent session.** The agent can `eval` its draft, read other attempts and the learnings, and `note` what it saw.
+4. **Record the attempt.** Files, log and notes become one commit, measured on the working stage.
+5. **Update the learnings.** The notes go into the idea graph that later agents read.
+
+The three kinds of attempt:
 
 | Kind | What the agent does |
 |---|---|
-| **refine** | Builds on a strong earlier attempt. Keeps its core idea. |
+| **refine** | Builds on a strong earlier attempt and keeps its core idea. |
 | **fresh** | Starts from the seed files with a new core idea. |
 | **cross** | Builds on one attempt while it reads another from a different line of ideas. |
 
-- **In the session** the agent has tools: `eval` measures its draft, `note` reports what it tried and saw, and `attempts`, `show` and `learnings` read the run.
-- **At the end** the attempt is committed with its files, its measurements and its log.
-- **After each attempt** a learner turns the notes into an idea graph: which ideas were tried, and with what evidence. Later agents read it. `groundhog learnings` prints it.
-- **A session that stops early** (timeout, crash) is held open, not lost. `groundhog attempt open` lists held attempts. `attempt resume`, `attempt close` or `attempt abort` settles one.
+Every attempt is kept, good or bad. A session that stops early (timeout, crash) is held open with its files: `groundhog attempt open` lists them, and `attempt resume`, `close` or `abort` settles one.
 
-Everything is stored under `.groundhog/` in the run directory. The attempt history is a git repository (`.groundhog/history.git`).
+### What the run learns
+
+`groundhog learnings` prints the idea graph (same MNIST run, shortened):
+
+```
+6 ideas from 3 attempts. Scores at stage val, higher is better.
+
+- [I-304a38] Test-time augmentation (TTA) | 3 attempts, best 0.9495 | pays: ...
+- [I-3eb5ac] Affine and mixup data augmentation | 2 attempts, best 0.9495 | pays: ...
+- [I-211b10] Residual CNN ensemble with snapshot averaging | 2 attempts, best 0.9465 | mixed: ...
+- [I-9432d3] Random erasing / Cutout | 1 attempts, best 0.9465 | fails: ...
+```
+
+Each idea links to the attempts that tried it. To steer the run, add your own idea: `groundhog learnings anchor <name> "<text>"`.
 
 ## Commands
 
@@ -144,11 +189,11 @@ groundhog attempt new|open|eval|note|direction-change|commit|close|resume|abort
                                      make an attempt by hand, or settle a held one
 ```
 
-Every command reads `./task.py`. Use `--task FILE` for another task file and `--run-dir DIR` for a separate run directory.
+Every command reads `./task.py`. `--task FILE` and `--run-dir DIR` go before the command: `groundhog --run-dir runs/second status`.
 
-## From Python
+## Use it from Python
 
-The CLI calls the same parts that you can call:
+### Several strategies in a weighted rotation
 
 ```python
 from groundhog import Run, AgentAttempt, make_agent, make_llm
@@ -163,24 +208,76 @@ run.learnings = IdeaGraph(run, llm=tiers)
 toolkit = run.toolkit(agent=make_agent("copilot"), llm=tiers)
 
 loop(run, toolkit,
-     strategies=[(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
-                 (AgentAttempt(mode="cross"), 1)],
-     n=20, seed_strategy=AgentAttempt(mode="fresh"), parallel=2, budget_usd=5.0)
+     strategies=[
+         (AgentAttempt(mode="refine"), 14),     # mostly refine
+         (AgentAttempt(mode="cross"), 5),       # sometimes combine two lines of ideas
+         (AgentAttempt(mode="fresh"), 1),       # now and then, something new
+     ],
+     seed_strategy=AgentAttempt(mode="fresh"),  # the first attempt starts from the seed files
+     n=20, parallel=2, budget_usd=5.0)
 ```
 
-- **`Tiers`** maps the tier names `max`, `high`, `default`, `budget` and `cheap` to LLMs. The learnings can then use a cheaper model than the agent.
-- **`AgentAttempt`** takes `timeout_s`, `rounds`, `exposure` (`full` or `blind`) and more. `AgentAttempt.Config().describe()` lists every knob.
+`AgentAttempt.Config().describe()` lists every knob (`timeout_s`, `rounds`, `effort`, `exposure`, ...).
+
+### LLM tiers
+
+The learnings do not need your best model. `Tiers` maps `max`, `high`, `default`, `budget` and `cheap` to LLMs; unnamed tiers use `default`.
+
+```python
+tiers = Tiers(
+    default=make_llm("claude", "sonnet"),   # weighs the evidence for each idea
+    cheap=make_llm("claude", "haiku"),      # links each attempt to the ideas it tried
+)
+```
+
+### Your own strategy
+
+A strategy is a class whose `__call__` makes an attempt. It needs no agent or LLM:
+
+```python
+from dataclasses import dataclass
+from groundhog import Run, Strategy, Config, param
+from task import task
+
+
+@dataclass
+class TweakConfig(Config):
+    line: str = param("# tweaked\n", "The line to add to solution.py")
+
+
+class Tweak(Strategy):
+    Config = TweakConfig
+
+    def __call__(self, toolkit, config=None):
+        cfg = self.config.merged(config)
+        run = toolkit.run
+        best = run.views().best(run.working_stage)        # (attempt, score) or None
+        ws = run.start(parent=best[0].id if best else None, producer=self.name)
+        if not best:                                      # a fresh attempt names its idea
+            (ws.path / "core_direction.md").write_text("Add comment lines.\n")
+        solution = ws.path / "solution.py"
+        solution.write_text(solution.read_text() + cfg.line)
+        ws.evaluate()                                     # a draft measurement, logged
+        ws.note("Added one line. No change expected.")
+        return ws.commit(name="one more line")            # checks, measurement, record
+
+
+run = Run(task, "runs/custom")
+attempt = Tweak()(run.toolkit())
+```
+
+Give it to `loop` beside the built-in ones: `strategies=[(Tweak(), 1), (AgentAttempt(mode="refine"), 3)]`.
 
 ## Limits to know
 
-- **Sandboxing.** The agent runs as a local process. Only Codex confines the agent's shell. On the other backends the rule "write only in your workspace" is a request in the prompt. **Run untrusted tasks in a container or a VM.** See [docs/sandboxing.md](docs/sandboxing.md).
-- **Spend limits.** `--budget` stops the loop when the reported cost reaches it. It works for Claude, Copilot and OpenCode. Codex and Antigravity report no cost, so set a limit in your plan there.
+- **Sandboxing.** The agent is a normal local process. Only Codex confines its shell; elsewhere "write only in your workspace" is a request in the prompt. **Run untrusted tasks in a container or a VM.** See [docs/sandboxing.md](docs/sandboxing.md).
+- **Spend limits.** `--budget` stops the loop at the reported cost. Codex and Antigravity report none; set a limit in your plan there.
 - **Platforms.** Linux and Windows.
 
-## Layout
+## Architecture
 
 ```
-base/         interfaces: Task, Strategy, AgentBackend, LLM, Sandbox, history, learnings
+base/         interfaces only: Task, Strategy, AgentBackend, LLM, Sandbox, history, learnings
 core/         the run, git history, evaluation ladder, gates, views, learnings store
 strategies/   AgentAttempt (refine | fresh | cross)
 agents/       claude_code, copilot, codex, antigravity, opencode; the tool mailbox
@@ -189,6 +286,8 @@ sandboxes/    the local process
 loop.py       the scheduling loop
 cli.py        the groundhog command
 ```
+
+`base/` defines the interfaces; everything else implements them.
 
 ## License
 
