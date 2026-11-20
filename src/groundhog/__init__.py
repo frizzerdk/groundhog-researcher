@@ -1,6 +1,7 @@
 """groundhog: LLM-driven iterative optimization with an immutable attempt record.
 
-    from groundhog import Task, Data, Split, Stage, Output, StageFailed, Run, loop, AgentAttempt, ClaudeCode
+    from groundhog import Task, Data, Split, Stage, Output, StageFailed, Run, AgentAttempt, make_agent
+    from groundhog.loop import loop
 """
 
 from importlib import import_module
@@ -14,7 +15,7 @@ _EXPORTS = {
     "DONE": "groundhog.base.history", "FAILED": "groundhog.base.history",
     "Strategy": "groundhog.base.strategy", "Config": "groundhog.base.strategy",
     "param": "groundhog.base.strategy",
-    "Run": "groundhog.core.run", "loop": "groundhog.loop",
+    "Run": "groundhog.core.run",
     "AgentAttempt": "groundhog.strategies.agent", "ClaudeCode": "groundhog.agents.claude_code",
     "Copilot": "groundhog.agents.copilot", "Codex": "groundhog.agents.codex",
     "OpenCode": "groundhog.agents.opencode",

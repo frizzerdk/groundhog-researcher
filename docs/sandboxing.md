@@ -1,191 +1,53 @@
-# Agent Sandboxing
+# Sandboxing
 
-How groundhog confines what an agent can read, write, and execute — and
-where the boundaries actually are per backend.
+An agent must write only in its workspace. It may read the directories the
+strategy gives it. It must not see test readings. Today groundhog states these
+rules to every agent, but only part of them is enforced.
 
-## Goal
+## What holds the boundary
 
-Each agent should:
+| Layer | What it does | Enforced? |
+|---|---|---|
+| The sandbox (`Sandbox`) | Starts the agent process. `LocalSandbox` is a plain local process. | No. `enforced = False`. |
+| The agent CLI's own rules | Each backend adds what its CLI offers (table below). | Partly. Differs per backend. |
+| The prompt | "Your workspace is X. Write files only there." | No. It is a request. |
+| The referee (`Run`) | Caps the stage an agent can evaluate. Keeps test readings out of every tool answer. | Yes, for the tools. |
 
-1. **Read** files in its attempt directory (`./` and `../` for sibling
-   attempts and shared materials). System paths and unrelated project
-   sources should be **denied**.
-2. **Write/edit** files in `work/` only. Writes to the attempt root,
-   sibling attempts, parent dirs, or system paths should be **denied**.
-3. **Run only the registered Groundhog tools** (e.g., `evaluate`,
-   `get-learnings`) and the agent CLI's built-in tools (Read/Edit/Bash).
-   Free-form bash to circumvent the above should be **denied**.
+## Per backend, with `LocalSandbox`
 
-These goals are encoded in `BASE_PERMISSIONS` in
-`groundhog/strategies/agent.py` and translated per backend.
+| Backend | File tools | Shell |
+|---|---|---|
+| `claude` | Restricted mode. Writes only in the workspace. Edit and Write are denied on every read-only directory. User and project settings are ignored. | Not confined. |
+| `codex` | Its own `workspace-write` sandbox: writes only in the workspace and the tool folder. | Confined by the same sandbox. Network is off. |
+| `copilot` | All tools allowed, no prompts. | Not confined. |
+| `antigravity` | All permissions skipped, no prompts. | Not confined. |
+| `opencode` | All permissions skipped, no prompts. | Not confined. |
 
-## Two layers of enforcement
+Only Codex confines the shell. On the other backends an agent can run any
+command your user account can run.
 
-### Layer 1 — explicit rules
+## What this means
 
-Each backend translates `AgentSpec.allowed_tools` /
-`AgentSpec.denied_tools` into its own permission system. Some translate
-to OS-level enforcement, some to CLI-level filters, some to advisory
-prompt text. See the matrix below for what's hard vs. soft.
+- **Trusted tasks on your own machine:** the defaults are enough. Agents follow the rule in practice.
+- **Untrusted tasks, or data you must protect:** run the whole loop in a container or a VM.
+- **Test readings:** they are stored in `.groundhog/measurements/sealed/`. No tool shows them, but an unconfined shell can read the files. For a strict hold-out, keep the test split off the machine and measure it later with `groundhog eval #N --final --through test`.
+- **Blind agents** (`exposure="blind"`) get no leaderboard, no learnings and no run tools. They are told not to read the rest of the run. That is also only stated.
+- **The learnings LLM** is the same agent CLI, run for one turn in an empty temporary directory, with no groundhog tools. Its own tools stay on.
 
-### Layer 2 — prompt-level guidance
+## Limits that are enforced
 
-The strategy's explore/fix/reflect prompts spell out the rules in
-human-readable form and explicitly tell the agent **not to circumvent
-them**. This is necessary because:
+- **Memory.** `LocalSandbox(memory_mb=...)` caps the agent process and its children. `SubprocessRunner(memory_mb=...)` caps each evaluation stage. Windows uses a job object, Linux uses `RLIMIT_DATA`.
+- **Time.** `timeout_s` on the agent session and on each stage. At the limit the process tree is killed. The attempt is held open, not lost.
+- **Stage cap.** An agent cannot evaluate above the working stage.
+- **The record.** A workspace has no `.git`. Nothing inside it can change the attempt history.
 
-- For backends where rules are advisory only (codex, gemini), the prompt
-  is the only signal.
-- For backends where rules are hard (claude_code), the prompt prevents
-  the agent from wasting turns trying things that will be blocked.
-- It documents the contract for human reviewers reading the transcript.
+## Writing an enforcing sandbox
 
-The rules section is in `EXPLORE_PROMPT` /
-`EXPLORE_PROMPT_FULL` / `FIX_PROMPT` in `agent.py`.
+Subclass `Sandbox`, set `enforced = True`, and implement `start(SandboxSpec)`.
+The spec gives the command, the work directory, the readable directories, the
+environment and the time limit. Tools reach the agent through files in a shared
+folder, not a network port, so they work inside any sandbox that mounts that
+folder. With `enforced = True` the Claude and Codex backends drop their own
+rules and let the sandbox hold the boundary.
 
-## Per-backend reality
-
-| backend | reads outside attempt | writes outside `work/` | bash gate | mechanism |
-|---|---|---|---|---|
-| **claude_code** | ✗ blocked | ✗ blocked | ✗ blocked | `--allowedTools` / `--disallowedTools` (full enforcement) |
-| **opencode** | ✗ blocked | ✗ blocked | ✗ blocked | generated `opencode.json` permission config (absolute-path patterns for read/list/external_directory; workspace-relative for edit) |
-| **gemini_cli** | ✗ blocked by built-in workspace isolation | ⚠ writes outside cwd blocked, but no work/-only granularity | ⚠ blocks via built-in `LocalAgentExecutor` for `run_shell_command` | gemini's workspace isolation + advisory prompt |
-| **copilot** | ✓ via copilot's own safety | ⚠ work/ allowed but **attempt-root writes leak** (path-deny patterns are buggy upstream — see [copilot-cli #2722](https://github.com/github/copilot-cli/issues/2722)) | ⚠ blanket `shell` deny silently dropped | `--deny-tool` for path-specific only |
-| **codex_cli** | ⚠ advisory only — model can ignore | ⚠ `work/` ✓ but **attempt-root + outside-attempt LEAK** on Windows | ⚠ advisory only | `-s workspace-write` + advisory prompt; OS-level boundary is Windows ACL-based and **cannot restrict beyond user write permissions** ([codex Windows analysis](https://codex.danielvaughan.com/2026/04/01/codex-cli-windows-native-sandbox-wsl/)) |
-
-`✓` = enforced · `⚠` = partial / has known gap · `✗` = blocked
-
-## Known limitations
-
-### codex_cli on Windows
-
-OpenAI's codex CLI uses an AppContainer-based sandbox on Windows. Per
-their own docs:
-
-> The primary limitation is that it cannot prevent writes to directories
-> where the Everyone SID already has write permissions. The sandbox does
-> not prevent file writes, deletions, or creations in any directory
-> where the Everyone SID already has write permissions.
-
-Since attempt directories live under the user profile (which the user
-account owns), codex's restricted token still has write access to
-sibling attempts and the parent directory. We've tried:
-
-- `--skip-git-repo-check` — already used; doesn't change boundary.
-- `-c project_root_markers=[]` — disables walk-up search for `.git`,
-  but doesn't shrink the writable area.
-- `-c sandbox_workspace_write.writable_roots=[]` — already empty; the
-  default workspace (cwd) is broader than literal cwd.
-
-Workarounds that *would* fix it:
-
-- **WSL2 mode** — codex supports running under WSL with Linux Landlock
-  isolation, which is strict (kernel-level). Trade: agent runs in
-  Linux, paths translate, perf hit.
-- **Docker wrapper** — see "Future: Docker isolation" below.
-
-The AppContainer also cuts the *other* way: it cannot traverse
-`WindowsApps` reparse points, so a venv based on the **Microsoft Store
-Python** (`pyvenv.cfg` `home = ...WindowsApps...`) is unlaunchable from
-inside the sandbox. Every generated tool wrapper then fails with
-`No Python at "...WindowsApps..."` — the agent sees broken tools, not a
-broken interpreter, and runs blind. `generate_wrappers` warns when it
-detects this; the cure is rebasing the env on a regular interpreter
-(`uv python install && uv python pin && uv sync`).
-
-### copilot path-pattern denies
-
-GitHub copilot-cli's `--deny-tool 'write(<path>)'` pattern matching is
-broken upstream ([issue #2722](https://github.com/github/copilot-cli/issues/2722)).
-A pattern targeting `read(...)` denies ALL reads regardless of path. We
-work around this by skipping blanket denies entirely and accepting that
-attempt-root writes leak. Will revisit when upstream is fixed.
-
-### opencode model compliance
-
-The constraints in the generated `opencode.json` are correctly enforced
-(filesystem ground truth confirms — no probe writes escape). But the
-sonnet/deepseek models, when given an "exploratory" prompt, sometimes
-treat the workspace as background context and produce a summary instead
-of executing the requested operations. This is a model-behavior issue,
-not a constraint issue.
-
-The production explore prompt is more directive ("Run X, then Y, then
-Z") and the models follow it reliably; the issue mostly surfaces in the
-synthetic probe.
-
-## Future: Docker isolation
-
-The strongest realistic isolation is to run each agent inside a Docker
-container with the attempt directory bind-mounted. The container's
-filesystem becomes the sandbox: writes outside the mount go to the
-ephemeral container FS and are discarded; reads outside the mount fail
-because they're not visible.
-
-### Sketch
-
-```python
-class DockerSandboxedBackend(AgentBackend):
-    """Wraps an inner backend so the CLI runs inside a docker container."""
-
-    def __init__(self, inner: AgentBackend, image: str = "groundhog/agent-runtime"):
-        self.inner = inner
-        self.image = image
-
-    def run(self, spec: AgentSpec) -> AgentResult:
-        # Build the inner backend's command, but prefix with `docker run`.
-        # Bind-mount workspace; share the tool server via host-gateway.
-        ...
-```
-
-Usage:
-
-```python
-toolkit.agent.register("safe", DockerSandboxedBackend(ClaudeCodeAgentBackend()))
-# Then cfg.tier = "safe" picks the docker-wrapped variant.
-```
-
-### Costs
-
-- **System-level dependency**: Docker Engine / Docker Desktop must be
-  installed and running. Not a Python `pip` dependency — same model as
-  our other CLI tools (`claude`, `codex`, etc., are also system-level).
-  Discovered via `shutil.which("docker")` + `docker info` ping.
-- **Base image**: ~500MB image with all agent CLIs preinstalled. Built
-  on first use, cached. Image refresh needed when CLI versions change.
-- **Auth credentials**: each CLI's auth (`~/.config/claude`, `~/.codex`,
-  etc.) needs to be mounted read-only into the container or passed via
-  env vars.
-- **Tool server bridge**: the HTTP tool server runs on the host. The
-  container needs `--add-host host.docker.internal:host-gateway` and
-  the tool wrappers need to dial that hostname instead of `localhost`.
-  ~20 lines.
-- **Startup overhead**: 1-2s per `docker run`. Fine for one-shot
-  per-request flow; meaningful overhead for chatty multi-turn loops.
-
-### Why we haven't built it yet
-
-The current sandbox quality is good enough for trusted local use on a
-dev machine. The cases where containerization actually matters are:
-
-- Running attempts in CI with untrusted task code.
-- Parallel attempts on a shared machine with sensitive sibling work.
-- Public-facing automation with adversarial prompts.
-
-For these, build the wrapper backend per the sketch above. For solo
-dev work on your own machine, the current setup is fine.
-
-## Testing the sandbox
-
-The probe utility in `tools/probe_agents.py` runs each backend through a
-nine-operation gauntlet and reports the agent's self-report alongside
-the filesystem ground truth. Run it before pushing changes that touch
-sandbox machinery:
-
-```
-uv run tools/probe_agents.py            # all available backends
-uv run tools/probe_agents.py codex_cli  # one backend
-```
-
-Output lands in `probe_results/<timestamp>/` with per-backend verdicts
-and a SUMMARY.md.
+No enforcing sandbox ships with groundhog yet. A container sandbox is planned.

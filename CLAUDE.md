@@ -54,7 +54,7 @@ The version lives in ONE place: `src/groundhog/__init__.py` `__version__` (`pypr
 
 Push a tag `v<version>` to trigger the trusted-publishing workflow (it reruns the test matrix first). Every release is a discrete decision: confirm with the user before commit, push or tag.
 
-`checklist.md` predates the 0.4 rewrite and is out of date.
+`checklist.md` lists what to check before a tag.
 
 ## Architecture
 
@@ -88,7 +88,7 @@ Adding a backend: subclass `CliAgent`, add it to `BACKENDS`, add its event lines
 
 ## Sandbox contract
 
-Agents write only in their workspace and may read the `readable` dirs. With `LocalSandbox` (`enforced = False`) each backend adds what its CLI offers: Claude gets restricted mode with deny rules on the read-only dirs; Codex gets its own `workspace-write` sandbox; Copilot, Antigravity and OpenCode run with their prompts off, so the rule is only stated in the prompt. No backend confines the shell. `docs/sandboxing.md` and `docs/agent_system.md` describe the 0.3 system and are out of date.
+Agents write only in their workspace and may read the `readable` dirs. With `LocalSandbox` (`enforced = False`) each backend adds what its CLI offers: Claude gets restricted mode with deny rules on the read-only dirs; Codex gets its own `workspace-write` sandbox; Copilot, Antigravity and OpenCode run with their prompts off, so the rule is only stated in the prompt. No backend confines the shell. `docs/sandboxing.md` has the per-backend table.
 
 ## Repo-specific gotchas
 
