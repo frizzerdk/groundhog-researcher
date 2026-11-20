@@ -244,6 +244,8 @@ class AgentAttempt(Strategy):
         session = str(uuid.uuid4())
         ws.set_meta(session_id=session)
         result = toolkit.agent.run(self.spec(toolkit, ws, goal, refs, cfg, session_id=session))
+        if result.session_id and result.session_id != session:
+            ws.set_meta(session_id=result.session_id)
         ws.log.log("agent_done", {"ok": result.ok, "error": result.error, "turns": result.turns,
                                   "seconds": round(result.seconds, 1), "session_id": result.session_id})
         return result

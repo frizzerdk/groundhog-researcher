@@ -5,9 +5,12 @@ Ladder: smoke (20 images) -> val (2,000 held-out training images) -> test
 (the official 10,000 test images; a test split, so its readings are sealed).
 
     python task.py prepare          # download once, write data/*.npz
-    python task.py loop 6 2         # 6 agent attempts, 2 in parallel (Claude Haiku)
+    python task.py loop 6 2         # 6 agent attempts, 2 in parallel
     python task.py loop 30 2 1 blind runs/blind   # $1 cap, blind agents, own run dir
     python task.py status [runs/blind]
+
+The agent CLI is $GROUNDHOG_BACKEND (claude, copilot, codex, antigravity, opencode; default: the
+first one installed) with its cheap default model, or $GROUNDHOG_MODEL.
 """
 
 import importlib.util
@@ -135,7 +138,7 @@ task = Task(
 
 
 def main(argv: list[str]) -> None:
-    from groundhog.agents.claude_code import ClaudeCode, ClaudeLLM
+    from groundhog.agents import make_agent, make_llm
     from groundhog.core.evaluate import SubprocessRunner
     from groundhog.core.run import Run
     from groundhog.core.tools import ranking_text
@@ -160,9 +163,9 @@ def main(argv: list[str]) -> None:
         parallel = int(argv[2]) if len(argv) > 2 else 1
         budget = float(argv[3]) if len(argv) > 3 else None
         exposure = argv[4] if len(argv) > 4 else "full"
-        tiers = Tiers(default=ClaudeLLM(model="haiku"))
+        tiers = Tiers(default=make_llm())
         run.learnings = IdeaGraph(run, llm=tiers)
-        toolkit = run.toolkit(agent=ClaudeCode(model="haiku", sandbox=LocalSandbox(memory_mb=AGENT_MB)), llm=tiers)
+        toolkit = run.toolkit(agent=make_agent(sandbox=LocalSandbox(memory_mb=AGENT_MB)), llm=tiers)
         strategies = [(AgentAttempt(mode="refine", exposure=exposure), 3),
                       (AgentAttempt(mode="fresh", exposure=exposure), 1),
                       (AgentAttempt(mode="cross", exposure=exposure), 1)]

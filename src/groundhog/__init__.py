@@ -5,7 +5,7 @@
 
 from importlib import import_module
 
-__version__ = "1.0.0.dev0"
+__version__ = "0.4.0"
 
 _EXPORTS = {
     "Task": "groundhog.base.task", "Data": "groundhog.base.task", "Split": "groundhog.base.task",
@@ -16,6 +16,10 @@ _EXPORTS = {
     "param": "groundhog.base.strategy",
     "Run": "groundhog.core.run", "loop": "groundhog.loop",
     "AgentAttempt": "groundhog.strategies.agent", "ClaudeCode": "groundhog.agents.claude_code",
+    "Copilot": "groundhog.agents.copilot", "Codex": "groundhog.agents.codex",
+    "OpenCode": "groundhog.agents.opencode",
+    "Antigravity": "groundhog.agents.antigravity",
+    "make_agent": "groundhog.agents", "make_llm": "groundhog.agents",
 }
 
 __all__ = ["__version__", *_EXPORTS]

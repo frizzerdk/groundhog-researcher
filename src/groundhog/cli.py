@@ -118,13 +118,13 @@ def cmd_trunks(run: Run, args) -> None:
         print(" -> ".join(a.short for a in t))
 
 
-def _thinking_store(run: Run, model: str):
-    """The default store, with every LLM tier on one Claude model."""
-    from groundhog.agents.claude_code import ClaudeLLM
+def _thinking_store(run: Run, args):
+    """The default store, with every LLM tier on the backend's model."""
+    from groundhog.agents import make_llm
     from groundhog.core.learnings import IdeaGraph
     from groundhog.llms.tiers import Tiers
 
-    tiers = Tiers(default=ClaudeLLM(model=model))
+    tiers = Tiers(default=make_llm(args.backend, args.model))
     run.learnings = IdeaGraph(run, llm=tiers)
     return tiers
 
@@ -145,7 +145,7 @@ def cmd_learnings(run: Run, args) -> None:
     elif op == "promote":
         print(f"{store.promote(rest[0], by=args.by)} is an anchor")
     elif op in ("rebuild", "update"):
-        _thinking_store(run, args.model)
+        _thinking_store(run, args)
         store = run.learnings
         if op == "rebuild":
             store.rebuild(full=args.full)
@@ -233,13 +233,13 @@ def cmd_close(run: Run, args) -> None:
 
 
 def cmd_resume(run: Run, args) -> None:
-    from groundhog.agents.claude_code import ClaudeCode
+    from groundhog.agents import make_agent
     from groundhog.strategies.agent import AgentAttempt
 
     ws = _ws(run, args.label)
     strategy = AgentAttempt(mode=ws.state["meta"].get("mode", "refine"))
-    tiers = _thinking_store(run, args.model)
-    out = strategy.resume(run.toolkit(agent=ClaudeCode(model=args.model), llm=tiers), ws.label,
+    tiers = _thinking_store(run, args)
+    out = strategy.resume(run.toolkit(agent=make_agent(args.backend, args.model), llm=tiers), ws.label,
                           {"timeout_s": args.minutes * 60})
     if isinstance(out, dict):
         print(f"still held {out['held']}: {out['reason']} | ${out['cost_usd']:.3f}")
@@ -255,12 +255,12 @@ def cmd_abort(run: Run, args) -> None:
 
 
 def cmd_loop(run: Run, args) -> None:
-    from groundhog.agents.claude_code import ClaudeCode
+    from groundhog.agents import make_agent
     from groundhog.loop import loop
     from groundhog.strategies.agent import AgentAttempt
 
-    tiers = _thinking_store(run, args.model)
-    toolkit = run.toolkit(agent=ClaudeCode(model=args.model), llm=tiers)
+    tiers = _thinking_store(run, args)
+    toolkit = run.toolkit(agent=make_agent(args.backend, args.model), llm=tiers)
     strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
                   (AgentAttempt(mode="cross"), 1)]
     loop(run, toolkit, strategies, args.n, seed_strategy=AgentAttempt(mode="fresh"),
@@ -269,12 +269,66 @@ def cmd_loop(run: Run, args) -> None:
 
 # -- parser -----------------------------------------------------------------
 
+def cmd_backends(args) -> None:
+    from groundhog.agents import BACKENDS, backend_class, default_backend, installed, make_llm
+
+    found = installed()
+    chosen = default_backend() if found or os.environ.get("GROUNDHOG_BACKEND") else None
+    for name, (_, _, exe) in BACKENDS.items():
+        if name not in found:
+            print(f"  {name:<11} not installed ({exe} is not on PATH)")
+            continue
+        model = os.environ.get("GROUNDHOG_MODEL") or backend_class(name).model or "the CLI's default"
+        line = f"{'*' if name == chosen else ' '} {name:<11} installed | model {model}"
+        if args.check:
+            r = make_llm(name).complete("Reply with the single word OK.")
+            lines = [x.strip() for x in r.error.splitlines() if x.strip()]
+            cause = next((x for x in lines if "rror" in x), lines[0] if lines else "no answer")
+            line += " | " + ("answers" if r.text.strip() else f"FAILED: {cause[:200]}")
+        print(line, flush=True)
+    print("\n* = used when no --backend is given. Set GROUNDHOG_BACKEND / GROUNDHOG_MODEL to change it."
+          + ("" if args.check else "\nRun `groundhog backends --check` to send each one a test prompt."))
+
+
+def cmd_init(args) -> None:
+    from groundhog.templates import TASK, write_data
+
+    target = Path(args.dir)
+    task_file = target / "task.py"
+    if task_file.exists():
+        raise SystemExit(f"{task_file} exists; not overwritten")
+    target.mkdir(parents=True, exist_ok=True)
+    task_file.write_text(TASK.replace("{name}", target.resolve().name), encoding="utf-8")
+    write_data(target / "data")
+    print(f"wrote {task_file} and {target / 'data'}")
+    print("next:")
+    if target != Path("."):
+        print(f"  cd {target}")
+    print("  groundhog backends --check     # which agent CLIs work here")
+    print("  groundhog stage val            # rank attempts on the val stage")
+    print("  groundhog loop 3               # three agent attempts")
+    print("  groundhog status")
+
+
+def _backend_args(s) -> None:
+    s.add_argument("--backend", help="claude | copilot | codex | antigravity | opencode "
+                                     "(default: $GROUNDHOG_BACKEND, else the first one installed)")
+    s.add_argument("--model", help="model for the agent and the learnings (default: the backend's cheap default)")
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="groundhog", description=__doc__.splitlines()[0])
     p.add_argument("--task", help="task file (default ./task.py or $GROUNDHOG_TASK)")
     p.add_argument("--run-dir", help="run dir (default: the task file's dir)")
+    p.add_argument("--version", action="version", version=__import__("groundhog").__version__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    s = sub.add_parser("init", help="write a starter task.py")
+    s.add_argument("dir", nargs="?", default=".")
+    s.set_defaults(fn=cmd_init, no_run=True)
+    s = sub.add_parser("backends", help="the agent CLIs found on this machine")
+    s.add_argument("--check", action="store_true", help="send each installed backend a test prompt")
+    s.set_defaults(fn=cmd_backends, no_run=True)
     s = sub.add_parser("status", help="ranking, open workspaces, learnings")
     s.add_argument("-n", type=int, default=15)
     s.set_defaults(fn=cmd_status)
@@ -302,7 +356,7 @@ def parser() -> argparse.ArgumentParser:
                    choices=["list", "show", "search", "anchor", "promote", "update", "rebuild"])
     s.add_argument("args", nargs="*")
     s.add_argument("--full", action="store_true", help="rebuild: link every attempt again, too")
-    s.add_argument("--model", default="haiku", help="update/rebuild: the model on every LLM tier")
+    _backend_args(s)
     s.add_argument("--by", default="driver", help="anchor/promote: who sets it")
     s.set_defaults(fn=cmd_learnings)
     s = sub.add_parser("stage", help="show or raise the working stage")
@@ -343,17 +397,17 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_close)
     s = a.add_parser("resume", help="continue a held agent attempt in its session")
     s.add_argument("label", nargs="?")
-    s.add_argument("--model", default="haiku")
+    _backend_args(s)
     s.add_argument("--minutes", type=float, default=30.0)
     s.set_defaults(fn=cmd_resume)
     s = a.add_parser("abort", help="discard an open attempt")
     s.add_argument("label", nargs="?")
     s.set_defaults(fn=cmd_abort)
 
-    s = sub.add_parser("loop", help="agent loop: refine/fresh/cross rotation with Claude Code")
+    s = sub.add_parser("loop", help="agent loop: refine/fresh/cross rotation with an agent CLI")
     s.add_argument("n", type=int)
     s.add_argument("--parallel", type=int, default=1)
-    s.add_argument("--model", default="haiku")
+    _backend_args(s)
     s.add_argument("--budget", type=float, help="stop starting attempts above this spend (USD)")
     s.set_defaults(fn=cmd_loop)
     return p
@@ -364,7 +418,10 @@ def main(argv: Optional[list[str]] = None) -> None:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     args = parser().parse_args(argv)
-    args.fn(open_run(args), args)
+    if getattr(args, "no_run", False):
+        args.fn(args)
+    else:
+        args.fn(open_run(args), args)
 
 
 if __name__ == "__main__":

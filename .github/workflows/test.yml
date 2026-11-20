@@ -37,17 +37,8 @@ jobs:
       - name: Test CLI backends
         run: uv run groundhog backends
 
-      - name: Test init-mock
+      - name: Test init
         run: |
-          uv run groundhog init-mock test_mock
-          uv run python -c "import ast; ast.parse(open('test_mock/task.py').read()); print('mock template OK')"
-
-      - name: Test new strategy
-        run: |
-          uv run groundhog new strategy test_strat.py
-          uv run python -c "import ast; ast.parse(open('test_strat.py').read()); print('strategy template OK')"
-
-      - name: Test new backend
-        run: |
-          uv run groundhog new backend test_backend.py
-          uv run python -c "import ast; ast.parse(open('test_backend.py').read()); print('backend template OK')"
+          uv run groundhog init test_task
+          uv run groundhog --task test_task/task.py stage val
+          uv run groundhog --task test_task/task.py status

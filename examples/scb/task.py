@@ -32,6 +32,10 @@ fails here, and single tests it fails (dropped from the totals).
     python task.py calibrate 3 --resume .runs/calibrate-<stamp>   # after a kill
     python task.py status
     python task.py loop 2 1 opus     # 2 agent attempts on the harness, 1 at a time
+
+The harness under test is always Claude Code with Haiku. The agent that edits the
+harness is $GROUNDHOG_BACKEND (default: the first agent CLI installed); name a
+strong model for it, as its cheap default is weak for this work.
 """
 
 import json
@@ -284,7 +288,7 @@ def main(argv: list[str]) -> None:
         print(ranking_text(Run(task, HERE), 20))
         return
     if cmd == "loop":
-        from groundhog.agents.claude_code import ClaudeCode, ClaudeLLM
+        from groundhog.agents import make_agent, make_llm
         from groundhog.loop import loop
         from groundhog.strategies.agent import AgentAttempt
         from groundhog.core.learnings import IdeaGraph
@@ -292,11 +296,11 @@ def main(argv: list[str]) -> None:
 
         n = int(argv[1]) if len(argv) > 1 else 2
         parallel = int(argv[2]) if len(argv) > 2 else 1
-        model = argv[3] if len(argv) > 3 else "opus"
+        model = argv[3] if len(argv) > 3 else None
         run = Run(task, HERE, working_stage="frozen")
-        tiers = Tiers(default=ClaudeLLM(model="haiku"))
+        tiers = Tiers(default=make_llm())
         run.learnings = IdeaGraph(run, llm=tiers)
-        toolkit = run.toolkit(agent=ClaudeCode(model=model), llm=tiers)
+        toolkit = run.toolkit(agent=make_agent(model=model), llm=tiers)
         # One frozen eval takes 10-15 min: a session has time for about four.
         knobs = {"timeout_s": 4 * 3600.0, "rounds": 1}
         strategies = [(AgentAttempt(mode="refine", **knobs), 3), (AgentAttempt(mode="fresh", **knobs), 1)]

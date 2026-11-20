@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.4.0 (unreleased) - the core rewrite
+
+**Breaking: a new package.** Nothing of the 0.3 API remains. A 0.3 `task.py`
+does not load, and a 0.3 `attempts/` folder is not read. Pin
+`groundhog-researcher<0.4` to stay on the old line.
+
+- **Task** is a ladder of stages, cheap to expensive. Each stage reads one data
+  split and returns readings; its scorer is applied when you look. Readings on
+  a test split are sealed and never steer the run.
+- **History** is a git repository under `.groundhog/`. Every attempt, done or
+  failed, is a commit with its files, measurements and log.
+- **One strategy, `AgentAttempt`,** with three modes: refine, fresh, cross. An
+  agent session measures its draft with `eval`, records `note`s, and is
+  resumed for more rounds. A session that stops early is held open and can be
+  resumed, closed or aborted.
+- **Learnings** are an idea graph the store derives from the attempt notes, on
+  a learner thread beside the workers.
+- **Five agent backends**: Claude Code, GitHub Copilot CLI, Codex CLI,
+  Antigravity CLI and OpenCode. The Gemini CLI backend is gone: Google moved
+  individual accounts to Antigravity. Copilot cost is its AI credits. One backend is enough for a whole run: it also does the
+  single-turn learnings work. Choose with `--backend` / `--model` or
+  `GROUNDHOG_BACKEND` / `GROUNDHOG_MODEL`.
+- **Tools reach the agent through a shared folder**, not a local HTTP server,
+  so they work inside any sandbox.
+- **Loop**: weighted rotation, parallel workers, a spend limit, a memory cap
+  per attempt, and every process a run starts is killed when it ends.
+- **CLI**: `init`, `backends [--check]`, `loop`, `status`, `attempts`, `show`,
+  `best`, `trunks`, `eval`, `stage`, `learnings`, `attempt ...`.
+- Removed: the LLM strategies (Improve, FreshApproach, CrossPollinate, ...),
+  the direct API backends, `SimpleOptimizer`, the folder history, the task
+  templates other than `init`, and the session skills.
+
 ## 0.3.0 (2026-07-02) — toolkit-first refactor + interactive attempt sessions
 
 **Interactive attempt sessions:** a Claude Code session (or a charter-bound

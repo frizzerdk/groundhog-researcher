@@ -10,10 +10,13 @@ so a stage only does work for the n that changed. There is no test split: the
 Kaggle leaderboard uses this same metric, and submitting is a human decision.
 
     python task.py status
-    python task.py loop 4 2         # 4 agent attempts, 2 in parallel (Claude Haiku)
-    python task.py loop 4 2 opus    # the same with a stronger agent model
-    python task.py loop 30 2 haiku 1 blind runs/blind   # $1 cap, blind agents, own run dir
+    python task.py loop 4 2         # 4 agent attempts, 2 in parallel
+    python task.py loop 4 2 opus    # the same with a named agent model
+    python task.py loop 30 2 - 1 blind runs/blind   # default model, $1 cap, blind agents, own run dir
     python task.py status runs/blind
+
+The agent CLI is $GROUNDHOG_BACKEND (claude, copilot, codex, antigravity, opencode; default: the
+first one installed). The learnings use its cheap default model, or $GROUNDHOG_MODEL.
 """
 
 import csv
@@ -219,7 +222,7 @@ task = Task(
 
 
 def main(argv: list[str]) -> None:
-    from groundhog.agents.claude_code import ClaudeCode, ClaudeLLM
+    from groundhog.agents import make_agent, make_llm
     from groundhog.core.evaluate import SubprocessRunner
     from groundhog.core.run import Run
     from groundhog.core.tools import ranking_text
@@ -242,11 +245,11 @@ def main(argv: list[str]) -> None:
         n = int(argv[1]) if len(argv) > 1 else 4
         parallel = int(argv[2]) if len(argv) > 2 else 1
         budget = float(argv[4]) if len(argv) > 4 else None
-        model = argv[3] if len(argv) > 3 else "haiku"
+        model = argv[3] if len(argv) > 3 and argv[3] != "-" else None
         exposure = argv[5] if len(argv) > 5 else "full"
-        tiers = Tiers(default=ClaudeLLM(model="haiku"))
+        tiers = Tiers(default=make_llm())
         run.learnings = IdeaGraph(run, llm=tiers)
-        toolkit = run.toolkit(agent=ClaudeCode(model=model, sandbox=LocalSandbox(memory_mb=AGENT_MB)), llm=tiers)
+        toolkit = run.toolkit(agent=make_agent(model=model, sandbox=LocalSandbox(memory_mb=AGENT_MB)), llm=tiers)
         strategies = [(AgentAttempt(mode="refine", exposure=exposure), 3),
                       (AgentAttempt(mode="fresh", exposure=exposure), 1),
                       (AgentAttempt(mode="cross", exposure=exposure), 1)]

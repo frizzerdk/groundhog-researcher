@@ -6,7 +6,7 @@
 
 *They called it Groundhog Day. But what was the groundhog doing? Running experiments. Keeping notes. Getting better, one iteration at a time.*
 
-LLM-powered function optimization. Define how to score your code, and the groundhog iterates overnight. Wake up to a better solution.
+You define a task: the data, how a candidate is scored, and what the agent should know. Groundhog then runs coding agents in a loop. Each agent session makes one attempt, measures it, and writes down what it tried. Every attempt is kept, and the run learns from all of them.
 
 ## Install
 
@@ -14,268 +14,166 @@ LLM-powered function optimization. Define how to score your code, and the ground
 uv tool install groundhog-researcher
 ```
 
-This gives you the `groundhog` CLI (and `ghg` alias).
+This gives you the `groundhog` command (alias `ghg`). The package has no Python dependencies.
+
+You also need one agent CLI, installed and signed in:
+
+| Backend | CLI | Default model | Cost reported |
+|---|---|---|---|
+| `claude` | Claude Code (`claude`) | `haiku` | USD, from the CLI |
+| `copilot` | GitHub Copilot CLI (`copilot`) | `auto` | AI credits used, at $0.01 per credit |
+| `codex` | OpenAI Codex CLI (`codex`) | `gpt-6-luna` | none (tokens only) |
+| `antigravity` | Google Antigravity CLI (`agy`) | `gemini-3.8-flash-low` | none (tokens only) |
+| `opencode` | OpenCode (`opencode`, 1.18 or newer for the free models) | OpenCode's configured default | USD, when the provider gives it |
+
+One backend is enough. It runs the agent sessions and also does the single-turn work that keeps the run's learnings.
 
 ## Quick start
 
 ```bash
-# See what LLM backends you have available
-groundhog backends
-
-# Scaffold a task
-groundhog init my_task           # basic template
-# groundhog init-llm my_task    # detailed template with full LLM guide
-# groundhog init-mock my_task   # mock task, no LLM needed, for testing
-# groundhog init-mnist my_task  # 50-sample MNIST digit classification, real ML task
-
+groundhog init my_task          # writes my_task/task.py and a small data set
 cd my_task
-uv run python task.py 10
-
-# Check progress anytime
-uv run python task.py status
+groundhog backends --check      # which agent CLIs answer on this machine
+groundhog stage val             # rank attempts on the val stage
+groundhog loop 5                # five agent attempts
+groundhog status                # the ranking
 ```
 
-Works with whatever LLM you have — Claude Code, GitHub Copilot, API keys, Ollama. `auto_registry()` discovers available backends automatically.
+The starter task is a small curve fit that needs only the standard library, so the loop works right away. Replace its data, context and stages with your problem.
 
-### Prefer a backend
+To pick a backend or model:
 
 ```bash
-groundhog prefer copilot                              # use copilot for all tiers
-groundhog prefer-tier max copilot claude-sonnet-4.6    # override one tier
-groundhog prefer reset                                 # back to auto-discovery
+groundhog loop 5 --backend copilot
+groundhog loop 5 --backend codex --model gpt-6-luna
+export GROUNDHOG_BACKEND=copilot      # the default when no --backend is given
+export GROUNDHOG_MODEL=auto           # the default when no --model is given
 ```
 
-## CLI commands
+With no choice made, groundhog uses the first backend it finds installed, in the order of the table above.
 
-```
-groundhog init [dir]              Basic task template
-groundhog init-llm [dir]          Detailed template with full LLM guide
-groundhog init-mock [dir]         Mock task (no LLM needed, for testing)
-groundhog init-mnist [dir]        MNIST example (real ML task)
+## A task
 
-groundhog new strategy [file]     Custom strategy template
-groundhog new backend [file]      Custom backend template
-
-groundhog backends                Show available backends and tier assignments
-groundhog prefer <backend>        Prefer a backend for all tiers
-groundhog prefer-tier <tier> <backend> [model]
-groundhog prefer reset            Reset all preferences
-
-groundhog attempt <subcommand>    Manual attempt lifecycle: new (--fresh founds a
-                                  new family) / list / show / commit (gated,
-                                  --strategy labels the producer) / abort /
-                                  resume / reap / in-progress / best
-groundhog eval <path-or-id>       Score a solution dir, .py file, or attempt
-groundhog strategy list|show|run  Discover strategies (built-in + the run dir's),
-                                  inspect their config knobs, run one N times
-groundhog tool list|run           Run any toolkit tool from the terminal
-                                  (check-gates ships as a framework default)
-groundhog skills install [dir]    Install the Claude Code session skills into a
-                                  run dir (every init does this automatically)
-
-groundhog --version
-```
-
-## Write a task from scratch
-
-One file is everything:
+A task is one file, `task.py`, that defines a `Task` named `task`:
 
 ```python
-# /// script
-# dependencies = ["groundhog-researcher", "python-dotenv"]
-# ///
+from pathlib import Path
+from groundhog import Task, Data, Split, Stage, Output, StageFailed
 
-from dotenv import load_dotenv
-load_dotenv()
+HERE = Path(__file__).resolve().parent
 
-from groundhog import (
-    Task, Data, Context, Evaluator, EvalStage, StageResult,
-    Toolkit, assemble_toolkit, SimpleOptimizer, Improve, auto_registry,
-)
+def evaluate(candidate: Path, ctx):
+    """Score the files in `candidate` on the stage's split. Return readings, not a score."""
+    rows = load(ctx.split_paths()[0])
+    return {"accuracy": run_solution(candidate / "solution.py", rows)}
 
-
-class MyData(Data):
-    def get_train(self):
-        return {"inputs": [...], "targets": [...]}
-
-    def get_test(self):
-        return {"inputs": [...], "targets": [...]}
-
-
-class MyContext(Context):
-    def get_brief(self):
-        return "Write a function that solves X."
-
-    def get_extended(self):
-        return "Write `solve(data)` that maximizes Y. Rules: ..."
-
-
-class MyEvaluator(Evaluator):
-    def evaluate(self, code_or_path, data):
-        code = code_or_path if isinstance(code_or_path, str) else (code_or_path / "solution.py").read_text(encoding="utf-8")
-        return StageResult(metrics={"score": 0.85, "time": 1.2})
-
-    def get_stages(self, data):
-        return [
-            EvalStage("smoke", "Quick syntax check", lambda cp: ...),
-            EvalStage("evaluate", "Full evaluation",
-                      lambda cp: self.evaluate(cp, data)),
-        ]
-
-
-task = Task(data=MyData(), context=MyContext(), evaluator=MyEvaluator(), name="MyTask")
-
-
-def build_toolkit() -> Toolkit:
-    """The run-dir contract: assemble + configure the bench, never run.
-    The CLI and agents load this file through it — side-effect free."""
-    tk = assemble_toolkit(task)
-    llm = auto_registry()      # None on a keyless machine
-    if llm:
-        tk.llm = llm
-    return tk
-
-
-if __name__ == "__main__":
-    optimizer = SimpleOptimizer(build_toolkit(), strategy=Improve())
-    optimizer.run(n=100)
-```
-
-## What happens
-
-The optimizer works in the current directory:
-
-```
-my_task/
-    task.py                 # your task definition + entry point
-    .env                    # API keys (optional)
-    learnings.md            # what the optimizer has learned
-    attempts/               # every candidate
-        001_none_done/      # first attempt (no parent; committed attempts
-            solution.py     #   gain a _done/_fail suffix)
-            result.json
-            attemptlog.jsonl    # every event: prompts, responses, evals, costs
-            attemptlog.md       # the same, human-readable
-        002_1_done/         # second attempt (parent=1)
-            ...
-```
-
-The loop:
-1. Selects a **prior** (best attempt, weighted by potential)
-2. Runs a **strategy** (improve, explore, combine ideas)
-3. Evaluates -- raw results stored, scored via stage scorers
-4. Records the attempt in an immutable **attempt tree**
-5. Updates **learnings**
-6. Repeats
-
-Every attempt is kept. Nothing discarded. Change what "good" means later -- the history is reinterpretable.
-
-## Multi-strategy optimizer
-
-Run multiple strategies in a weighted rotation:
-
-```python
-from groundhog import Improve, FreshApproach, CrossPollinate
-
-optimizer = SimpleOptimizer(
-    build_toolkit(),
-    strategies=[
-        (Improve(), 14),                          # 14 refinement steps
-        (CrossPollinate(), 5),                     # 5 cross-pollination steps
-        (FreshApproach(mode="different"), 1),       # 1 fresh exploration
+task = Task(
+    name="my-task",
+    context="What the agent must write, the rules, and what counts as better.",
+    candidate=["solution.py"],                      # the files that make up a candidate
+    data=Data(splits=[
+        Split("val", [HERE / "data" / "val.csv"]),
+        Split("test", [HERE / "data" / "test.csv"], test=True),   # measures only, never steers
+    ], root=HERE / "data"),
+    stages=[                                        # the ladder: cheap first
+        Stage("smoke", evaluate, split="val", timeout_s=30,
+              scorer=lambda r: 0.0 if "accuracy" in r else None),
+        Stage("val", evaluate, split="val", timeout_s=120,
+              scorer=lambda r: r.get("accuracy")),
+        Stage("test", evaluate, split="test", timeout_s=600,
+              scorer=lambda r: r.get("accuracy")),
     ],
-    seed_strategy=FreshApproach(mode="blank"),      # seed with pure exploration
+    seed_files={"solution.py": "def predict(x):\n    return 0\n"},
+    source=Path(__file__),
 )
 ```
 
-## Backend tiers
+- A **stage** returns readings (a dict). Its **scorer** turns readings into a score, higher is better. Scores are computed when you look, never stored, so you can change a scorer later without running anything again.
+- Raise `StageFailed("reason")` in a stage to stop the ladder for that candidate.
+- A run starts on the first stage. `groundhog stage val` raises the **working stage**: the stage attempts are ranked on.
+- Readings on a `test=True` split are sealed. They do not appear in the ranking or to the agents. Read them with `groundhog eval #3 --final --through test`.
 
-`auto_registry()` discovers what's available and assigns 5 tiers (max, high, default, budget, cheap). Or configure manually:
+See `examples/mnist/task.py` for a complete task with real data, time limits and a memory cap.
+
+## What a run does
+
+`groundhog loop N` makes N attempts. Each one is an agent session of one of three kinds:
+
+- **refine**: build on a strong earlier attempt and keep its core idea.
+- **fresh**: start from the seed files with a new core idea.
+- **cross**: build on one attempt while reading another from a different line of ideas.
+
+Inside its session the agent has a few tools: `eval` to measure its draft, `note` to record what it tried and saw, and tools to read the ranking, other attempts and the run's learnings. When the session ends, the attempt is committed with its files, its measurements and its log.
+
+After each attempt a learner turns the notes into an idea graph: which ideas were tried, with what evidence. Later agents read it. `groundhog learnings` prints it.
+
+A session that stops early (timeout, crash) is held open, not lost: `groundhog attempt open` lists held attempts, and `attempt resume`, `attempt close` or `attempt abort` settles them.
+
+Everything is stored under `.groundhog/` in the run directory. The attempt history is a git repository (`.groundhog/history.git`).
+
+## Commands
+
+```
+groundhog init [dir]                 write a starter task.py and data
+groundhog backends [--check]         the agent CLIs found; --check sends each a test prompt
+
+groundhog loop N [--parallel K] [--budget USD] [--backend B] [--model M]
+groundhog status                     ranking, open workspaces, learnings
+groundhog attempts                   every attempt
+groundhog show REF [FILE]            one attempt, or one of its files (REF is #3 or an id)
+groundhog best | trunks              the leading attempt | the improvement chains
+groundhog eval TARGET [--through STAGE] [--final]
+                                     measure an attempt, a directory or a .py file
+groundhog stage [STAGE]              show or raise the working stage
+groundhog learnings [list|show|search|anchor|promote|update|rebuild]
+
+groundhog attempt new|open|eval|note|direction-change|commit|close|resume|abort
+                                     make an attempt by hand, or settle a held one
+```
+
+Every command reads `./task.py`; use `--task FILE` and `--run-dir DIR` for another task file or a separate run directory.
+
+## From Python
+
+The CLI calls the same pieces you can call yourself:
 
 ```python
-from groundhog import BackendRegistry, AnthropicBackend, GeminiBackend, OpenAICompatibleBackend
+from groundhog import Run, loop, AgentAttempt, make_agent, make_llm
+from groundhog.core.learnings import IdeaGraph
+from groundhog.llms.tiers import Tiers
+from task import task
 
-tk.llm = BackendRegistry(          # inside build_toolkit()
-    high=AnthropicBackend(model="claude-opus-4-6"),
-    default=GeminiBackend(model="gemini-2.5-flash"),
-    cheap=OpenAICompatibleBackend.ollama(model="llama3"),
-)
+run = Run(task, "runs/first", working_stage="val")
+tiers = Tiers(default=make_llm("copilot"))
+run.learnings = IdeaGraph(run, llm=tiers)
+toolkit = run.toolkit(agent=make_agent("copilot"), llm=tiers)
+
+loop(run, toolkit,
+     strategies=[(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
+                 (AgentAttempt(mode="cross"), 1)],
+     n=20, seed_strategy=AgentAttempt(mode="fresh"), parallel=2, budget_usd=5.0)
 ```
 
-Override individual tiers after auto-discovery:
+`Tiers` maps the tier names `max`, `high`, `default`, `budget` and `cheap` to LLMs, so the learnings work can use a cheaper model than the agent. `AgentAttempt` takes `timeout_s`, `rounds`, `exposure` (`full` or `blind`) and more; `AgentAttempt.Config().describe()` lists them.
 
-```python
-optimizer.toolkit.llm = auto_registry()
-optimizer.toolkit.llm.set("high", AnthropicBackend(model="claude-opus-4-6"))
-```
+## Limits to know
 
-Available backends:
+- **Sandboxing.** By default the agent runs as a local process. Its file tools keep to the workspace, but its shell does not, on any backend: the rule "write only in your workspace" is then only stated in the prompt. Run untrusted tasks in a container or VM.
+- **Spend limits.** `--budget` counts the cost a backend reports. It binds for Claude, Copilot (AI credits; a session's budget is also passed to the CLI as `--max-ai-credits`) and OpenCode, and does not bind for Codex and Antigravity, which report no cost; set a limit in the plan or the CLI there.
+- **Platforms.** Linux and Windows are supported.
 
-| Type | Backends |
-|------|----------|
-| **API** | `OpenAICompatibleBackend` (.openai, .deepseek, .groq, .cerebras, .xai, .together, .fireworks, .ollama, .openrouter, ...), `AnthropicBackend`, `GeminiBackend` |
-| **CLI** | `ClaudeCodeBackend`, `CopilotBackend`, `GeminiCLIBackend`, `OpenCodeBackend` |
-
-## Building a custom strategy
-
-```bash
-groundhog new strategy my_strategy.py    # generates a documented template
-```
-
-Or subclass directly:
-
-```python
-from dataclasses import dataclass
-from groundhog import Strategy, StrategyConfig, param
-
-@dataclass
-class MyConfig(StrategyConfig):
-    temperature: float = param(0.7, "LLM sampling temperature")
-    max_retries: int = param(3, "Retry attempts on failure")
-
-class MyStrategy(Strategy):
-    Config = MyConfig
-
-    def __call__(self, toolkit, config=None):
-        cfg = self._resolve_config(config)
-        ws = toolkit.history.workspace(parent=None)
-        # ... generate code, write to ws.path / "solution.py" ...
-        result = toolkit.task.evaluate(ws.path, through="evaluate")
-        from groundhog.utils.finalize import finalize_attempt
-        attempt = finalize_attempt(toolkit, ws, result, None,
-                                   strategy="mine")
-        return {"attempt": attempt.id}
-```
-
-## Core concepts
-
-| Concept | What it is |
-|---------|-----------|
-| **Task** | Your problem: data + context + evaluator |
-| **Strategy** | An action that moves the state forward (improve, explore, combine, analyse) |
-| **Attempt History** | Immutable tree of every candidate and its raw results |
-| **Scorer** | Per-stage callable that maps raw results to scores -- change it without re-running |
-| **Learnings** | What the optimizer has learned about how to optimize your task |
-| **Toolkit** | Capabilities available to strategies (LLMs, history, learnings, logging) |
-
-## Architecture
+## Layout
 
 ```
-base/           # interfaces only -- Task, Strategy, Optimizer, AttemptHistory, etc.
-strategies/     # Improve, FreshApproach, CrossPollinate, Analyse + agent variants
-optimizers/     # SimpleOptimizer
-histories/      # FolderAttemptHistory, GitAttemptHistory
-backends/       # Gemini, Anthropic, OpenAI-compatible, Claude Code CLI, + more
-agents/         # agent backends -- Claude Code, Gemini CLI, Copilot, Codex, OpenCode
-learnings/      # MarkdownLearnings
-acceptance/     # DefaultAcceptance
-tools/          # attempt_logger, attempt_log (console), cost_estimate, queue
-utils/          # codegen, subprocess_runner, selection, gates, finalize
-templates/      # task scaffolding templates (used by groundhog init)
-skills/         # packaged Claude Code session skills (groundhog skills install)
+base/         interfaces: Task, Strategy, AgentBackend, LLM, Sandbox, history, learnings
+core/         the run, git history, evaluation ladder, gates, views, learnings store
+strategies/   AgentAttempt (refine | fresh | cross)
+agents/       claude_code, copilot, codex, antigravity, opencode; the tool mailbox
+llms/         tiers
+sandboxes/    the local process
+loop.py       the scheduling loop
+cli.py        the groundhog command
 ```
-
-`base/` defines interfaces. Everything else is implementations. Build your own by subclassing the interfaces.
 
 ## License
 
