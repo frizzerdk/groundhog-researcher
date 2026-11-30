@@ -204,3 +204,23 @@ def test_learn_every_defers_the_update(run):
          out=lambda line: events.append("attempt") if line.startswith("[") else None)
     assert events[:3] == ["attempt"] * 3 and set(events[3:]) == {"update"}
     assert s.backlog() == ([], [])
+
+
+def test_jobs_let_a_caller_do_the_thinking_without_an_llm(run):
+    s, llm = run.learnings, FakeLLM()
+    assert s.job() is None
+    a = make_attempt(run, value=0.3)
+    job, text = s.job()
+    assert job == f"link:{a.id}" and "## Known ideas" in text and "Reply with JSON only" in text
+    with pytest.raises(ValueError):
+        s.answer(job, "I think it used a constant.")
+    with pytest.raises(KeyError):
+        s.answer("link:nothing", "{}")
+    assert s.backlog() == ([a.id], [])
+    s.answer(job, llm.complete(text).text)
+    job, text = s.job()
+    assert job.startswith("conclude:I-") and "## All links to this idea" in text
+    s.answer(job, llm.complete(text).text)
+    assert s.job() is None and s.backlog() == ([], []) and s.cost() == 0.0
+    [idea] = s.nodes("idea")
+    assert idea.fields["verdict"] == "pays" and idea.fields["learning"] == "pays across 1 attempts (#1)"

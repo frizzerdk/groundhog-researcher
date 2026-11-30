@@ -13,12 +13,12 @@ You bring a task: data, a function that measures a solution, and a few lines abo
 ## Install
 
 ```bash
-uv tool install groundhog-researcher
+uv tool install groundhog-researcher --with numpy --with scikit-learn
 ```
 
-This gives you the `groundhog` command (alias `ghg`). No Python dependencies.
+This gives you the `groundhog` command (alias `ghg`). Groundhog itself has no Python dependencies; numpy and scikit-learn are for the starter task.
 
-You also need one agent CLI, installed and signed in:
+To let groundhog run agents alone (`groundhog loop`), you also need one agent CLI, installed and signed in:
 
 | Backend | CLI | Default model | Cost reported |
 |---|---|---|---|
@@ -32,28 +32,66 @@ One backend carries the whole run: the agent sessions and the learnings.
 
 ## Quick start
 
+There are two ways to use groundhog. Both write the same record, and you can mix them.
+
+### With the agent you already use
+
+Tell your coding agent:
+
+> Run `groundhog guide setup` and set up a groundhog task for *my problem*.
+
+The agent looks at your machine, asks you a few questions, writes `task.py` and checks it. Then it makes the attempts itself. Groundhog measures each attempt and keeps the record.
+
+The guides are short texts for agents, and for you:
+
+| Guide | What it covers |
+|---|---|
+| `groundhog guide setup` | Questions to the user, how to write a task, how to check it. |
+| `groundhog guide iterate` | Making attempts by hand: new, measure, note, commit. |
+| `groundhog guide learnings` | Building the idea graph with a sub-agent, when no backend is there. |
+| `groundhog guide loop` | Starting the agent loop, reading it, scaling it. |
+
+### With the agent loop
+
+Groundhog starts the agent sessions itself and runs alone:
+
 ```bash
 groundhog backends --check      # which agent CLIs answer on this machine?
-groundhog init my_task          # a starter task.py and a small data set
+groundhog init my_task          # the starter task
 cd my_task
 groundhog stage val             # rank attempts on the "val" stage
 groundhog loop 5                # five agent attempts
 groundhog status                # see how it went
 ```
 
-The starter task is a small curve fit that needs only the standard library. Replace its data, context and stages with your problem.
+### The starter task
 
-`groundhog status` after three attempts on the MNIST example (shortened):
+How good can a digit classifier become with only 5 examples of each digit? The task gives the agent 50 labeled MNIST images. A solution is one file, `solution.py`, and its score is the accuracy on 2,000 images it did not see. The seed solution is a nearest-neighbour lookup.
+
+A real run: the seed, then `groundhog loop 5` with Claude Haiku. It took 5 minutes and cost $0.08.
+
+| Attempt | Kind | What it tried | Accuracy |
+|---|---|---|---|
+| 1 | seed | Nearest neighbour on raw pixels | 0.673 |
+| 2 | refine | Blur, then cosine nearest neighbour on shifted copies | 0.740 |
+| 3 | cross | Two blur passes, centred | 0.734 |
+| 4 | refine | Double box blur | 0.742 |
+| 5 | refine | Zero-padded blur, 9 shifted copies | 0.738 |
+| 6 | fresh | Gradient-direction features and a linear classifier | 0.797 |
+
+The refines of one idea reach a ceiling near 0.74. The fresh attempt starts a new line and passes it. `groundhog status` shows the ranking (shortened):
 
 ```
-task mnist-50 | working stage val | 3 attempts
-stage val: rank | attempt | score (spread, n) | name | direction
-  1 | #2 b864024 | 0.9495 (+-0, n=1) | Contrastive SupCon ensemble with prototypes | Self-supervised contrastive ...
-  2 | #1 7dd330a | 0.9465 (+-0, n=1) | Residual CNN ensemble + affine Mixup TTA    | Ensemble of deep convolutional ...
-  3 | #3 ecd8cd2 | 0.9455 (+-0, n=1) | Rotational center-weighted TTA ResNet       | Ensemble of deep convolutional ...
-
-learnings: 6 ideas | backlog 0 attempts to link, 0 ideas to conclude
+task mnist-50 | working stage val | 6 attempts
+stage val: rank | attempt | score (spread, n) | name
+  1 | #6 c6eea46 | 0.7965 (+-0, n=1) | HOG features + linear SVM (C=0.01): val 0.7965
+  2 | #4 fcca02b | 0.742 (+-0, n=1)  | Double box blur + shifted cosine 1-NN: val 0.74
+  3 | #2 ec509d6 | 0.7395 (+-0, n=1) | 3x3 blur before shifted cosine 1-NN: val 0.74
+  ...
+learnings: 7 ideas | backlog 0 attempts to link, 0 ideas to conclude
 ```
+
+To use groundhog for your problem, replace the four marked parts of `task.py`: the context, the data, the stages and the seed.
 
 ### Pick a backend or a model
 
@@ -119,9 +157,9 @@ task = Task(
 - **Stages return readings, scorers read them.** The scorer turns readings into one score; higher is better. Scores are never stored, so you can change a scorer and re-rank the whole history with no new runs.
 - **The ladder goes from cheap to expensive.** A broken candidate then fails in seconds. Raise `StageFailed("reason")` to stop the ladder.
 - **The working stage is where attempts are ranked.** A run starts on the first stage. `groundhog stage val` raises it. Agents cannot evaluate above it.
-- **Test data stays out of the loop.** Readings on a `test=True` split are sealed from the ranking and the agents' tools. Read them with `groundhog eval #3 --final --through test`.
+- **Test data stays out of the loop.** Readings on a `test=True` split are sealed from the ranking and the agents' tools. Read them with `groundhog eval 3 --final --through test`.
 
-`examples/mnist/task.py` is a complete task with real data, time limits and a memory cap.
+`examples/mnist/task.py` is the starter task for a GPU, with a memory cap and its own loop script.
 
 ## What happens in a run
 
@@ -156,15 +194,16 @@ Every attempt is kept, good or bad. A session that stops early (timeout, crash) 
 
 ### What the run learns
 
-`groundhog learnings` prints the idea graph (same MNIST run, shortened):
+`groundhog learnings` prints the idea graph (the run above, shortened):
 
 ```
-6 ideas from 3 attempts. Scores at stage val, higher is better.
+7 ideas from 6 attempts. Scores at stage val, higher is better.
 
-- [I-304a38] Test-time augmentation (TTA) | 3 attempts, best 0.9495 | pays: ...
-- [I-3eb5ac] Affine and mixup data augmentation | 2 attempts, best 0.9495 | pays: ...
-- [I-211b10] Residual CNN ensemble with snapshot averaging | 2 attempts, best 0.9465 | mixed: ...
-- [I-9432d3] Random erasing / Cutout | 1 attempts, best 0.9465 | fails: ...
+- [I-38ae81] nearest-neighbour classifier | 5 attempts, best 0.742 | pays: ...
+- [I-92dcbb] 3x3 box blur preprocessing | 4 attempts, best 0.742 | pays: ...
+- [I-8dbe14] One-pixel shift augmentation | 3 attempts, best 0.742 | pays: ...
+- [I-e205c2] PCA whitening with logistic regression | 1 attempts, best 0.7395 | fails: ...
+- [I-92ad26] HOG gradient-orientation features | 1 attempts, best 0.7965 | open: ...
 ```
 
 Each idea links to the attempts that tried it. To steer the run, add your own idea: `groundhog learnings anchor <name> "<text>"`.
@@ -172,18 +211,20 @@ Each idea links to the attempts that tried it. To steer the run, add your own id
 ## Commands
 
 ```
-groundhog init [dir]                 write a starter task.py and data
+groundhog init [dir]                 write the starter task.py
+groundhog guide [setup|iterate|learnings|loop]
+                                     a short how-to, for you or your agent
 groundhog backends [--check]         the agent CLIs found; --check sends each a test prompt
 
 groundhog loop N [--parallel K] [--budget USD] [--backend B] [--model M]
 groundhog status                     ranking, open workspaces, learnings
 groundhog attempts                   every attempt
-groundhog show REF [FILE]            one attempt, or one of its files (REF is #3 or an id)
+groundhog show REF [FILE]            one attempt, or one of its files (REF is 3 or an id)
 groundhog best | trunks              the leading attempt | the improvement chains
 groundhog eval TARGET [--through STAGE] [--final]
                                      measure an attempt, a directory or a .py file
 groundhog stage [STAGE]              show or raise the working stage
-groundhog learnings [list|show|search|anchor|promote|update|rebuild]
+groundhog learnings [list|show|search|anchor|promote|update|rebuild|job|answer]
 
 groundhog attempt new|open|eval|note|direction-change|commit|close|resume|abort
                                      make an attempt by hand, or settle a held one

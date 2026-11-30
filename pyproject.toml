@@ -23,7 +23,7 @@ groundhog = "groundhog.cli:main"
 ghg = "groundhog.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "pytest-cov>=4.0", "ruff>=0.4"]
+dev = ["pytest>=7.0", "pytest-cov>=4.0", "ruff>=0.4", "numpy", "scikit-learn"]
 mnist = ["numpy", "scikit-learn"]
 
 [tool.hatch.version]

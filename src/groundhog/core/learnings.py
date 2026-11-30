@@ -28,6 +28,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
+from groundhog.base.agent import LLMResult
 from groundhog.base.history import Attempt
 from groundhog.base.learnings import Edge, GraphLearnings, Node, View
 from groundhog.base.strategy import Config, param
@@ -281,6 +282,30 @@ class IdeaGraph(GraphLearnings):
                 cost += self._conclude(key)
             return cost
 
+    def job(self) -> Optional[tuple[str, str]]:
+        """The next open job as (id, text), for a caller that does the thinking itself
+        (an agent with no LLM backend). `answer` takes the reply."""
+        attempts, ideas = self.backlog()
+        if attempts:
+            return f"link:{attempts[0]}", f"{LINK_SYSTEM}\n\n{self._link_prompt(attempts[0])}"
+        if ideas:
+            return f"conclude:{ideas[0]}", f"{CONCLUDE_SYSTEM}\n\n{self._conclude_prompt(ideas[0])}"
+        return None
+
+    def answer(self, job: str, text: str) -> None:
+        """Apply the reply to an open job. A reply that is not the asked JSON changes nothing."""
+        kind, _, key = job.partition(":")
+        attempts, ideas = self.backlog()
+        if not (kind == "link" and key in attempts or kind == "conclude" and key in ideas):
+            raise KeyError(f"no open job {job!r}")
+        parsed = _parse(text)
+        asked = (isinstance(parsed.get("links"), list) if kind == "link"
+                 else bool(str(parsed.get("learning") or "").strip())) if isinstance(parsed, dict) else False
+        if not asked:
+            raise ValueError("the answer is not the JSON object the job asks for")
+        with file_lock(self.root / "update.lock", timeout_s=60, stale_s=3600):
+            (self._linked if kind == "link" else self._concluded)(key, LLMResult(text))
+
     # -- GraphLearnings -------------------------------------------------------
 
     def node(self, key: str) -> Optional[Node]:
@@ -392,14 +417,20 @@ class IdeaGraph(GraphLearnings):
         return self.llm.get(tier) if hasattr(self.llm, "get") else self.llm
 
     def _link(self, attempt_id: str) -> float:
-        st = self._state()
-        a = self.run.history.get(attempt_id)
-        ideas = st.all_ideas()
+        reply = self._tier(self.config.link_tier).complete(self._link_prompt(attempt_id), LINK_SYSTEM)
+        return self._linked(attempt_id, reply)
+
+    def _link_prompt(self, attempt_id: str) -> str:
+        ideas = self._state().all_ideas()
         known = "\n".join(f"- {k} | {i.get('name', '')}: {i.get('text', '')}" for k, i in ideas.items())
-        prompt = LINK_PROMPT.format(task=self.run.task.name,
-                                    context=self.run.task.context.strip()[: self.config.context_chars],
-                                    ideas=known or "(none yet)", attempt=self._digest(a))
-        reply = self._tier(self.config.link_tier).complete(prompt, LINK_SYSTEM)
+        return LINK_PROMPT.format(task=self.run.task.name,
+                                  context=self.run.task.context.strip()[: self.config.context_chars],
+                                  ideas=known or "(none yet)",
+                                  attempt=self._digest(self.run.history.get(attempt_id)))
+
+    def _linked(self, attempt_id: str, reply: LLMResult) -> float:
+        a = self.run.history.get(attempt_id)
+        ideas = self._state().all_ideas()
         parsed = _parse(reply.text) if not reply.error else None
         items = parsed.get("links") if isinstance(parsed, dict) else None
         open_ids = {m.id for m in self.run.store.for_attempt(a.id, include_sealed=False)}
@@ -494,11 +525,17 @@ class IdeaGraph(GraphLearnings):
     # -- Conclude -------------------------------------------------------------
 
     def _conclude(self, key: str) -> float:
+        reply = self._tier(self.config.conclude_tier).complete(self._conclude_prompt(key), CONCLUDE_SYSTEM)
+        return self._concluded(key, reply)
+
+    def _links_to(self, st: _State, key: str) -> list[dict]:
+        return sorted((l for l in st.links.values() if l["idea"] == key),
+                      key=lambda l: st.attempts.get(l["attempt"], {}).get("seq", 0))
+
+    def _conclude_prompt(self, key: str) -> str:
         st = self._state()
         idea = st.idea(key)
-        links = sorted((l for l in st.links.values() if l["idea"] == key),
-                       key=lambda l: st.attempts.get(l["attempt"], {}).get("seq", 0))
-        read = sorted(l["key"] for l in links)
+        links = self._links_to(st, key)
         scores = self._scores()
         counts = self._counts(st, links, scores)
         per = max(150, self.config.links_chars // max(1, len(links)))
@@ -512,13 +549,18 @@ class IdeaGraph(GraphLearnings):
                     f"did: {l['did']} | result: {l['result']}" + (f" | {l['thought']}" if l["thought"] else ""))
             lines.append(line[:per])
         best = self.run.views().best(self.run.working_stage)
-        prompt = CONCLUDE_PROMPT.format(
+        return CONCLUDE_PROMPT.format(
             task=self.run.task.name, stage=self.run.working_stage,
             run_best=f"{score_text(best[1].score)} (#{best[0].seq})" if best else "-",
             key=key, name=idea.get("name", ""), text=idea.get("text", ""),
             anchor="\nA driver set this idea as an anchor." if idea.get("anchor") else "",
             counts="\n".join(f"- {k}: {v}" for k, v in counts.items()), links="\n".join(lines))
-        reply = self._tier(self.config.conclude_tier).complete(prompt, CONCLUDE_SYSTEM)
+
+    def _concluded(self, key: str, reply: LLMResult) -> float:
+        st = self._state()
+        links = self._links_to(st, key)
+        read = sorted(l["key"] for l in links)
+        counts = self._counts(st, links, self._scores())
         parsed = _parse(reply.text) if not reply.error else None
         text = str(parsed.get("learning") or "").strip() if isinstance(parsed, dict) else ""
         if not text:

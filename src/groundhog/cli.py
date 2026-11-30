@@ -18,6 +18,7 @@ from groundhog.base.history import FAILED
 from groundhog.base.task import Task
 from groundhog.core.run import CORE_DIRECTION, CapError, GateError, Run
 from groundhog.core.tools import attempt_text, first_line, outcomes_text, ranking_text
+from groundhog.core.util import safe_print
 from groundhog.core.views import score_text
 
 
@@ -62,6 +63,9 @@ def cmd_status(run: Run, args) -> None:
         attempts, ideas = backlog()
         print(f"\nlearnings: {len(run.learnings.nodes('idea'))} ideas | backlog {len(attempts)} attempts "
               f"to link, {len(ideas)} ideas to conclude | ${run.learnings.cost():.3f} spent (ghg learnings)")
+        if attempts or ideas:
+            print("  to do them: `groundhog learnings update` (needs a backend), "
+                  "or with your own agent: `groundhog guide learnings`")
 
 
 def cmd_attempts(run: Run, args) -> None:
@@ -147,6 +151,20 @@ def cmd_learnings(run: Run, args) -> None:
         print(f"anchor {store.anchor(rest[0], rest[1], by=args.by)} set")
     elif op == "promote":
         print(f"{store.promote(rest[0], by=args.by)} is an anchor")
+    elif op == "job":
+        job = store.job()
+        safe_print(f"job {job[0]}\n\n{job[1]}" if job else "no jobs")
+    elif op == "answer":
+        if len(rest) != 2:
+            raise SystemExit("usage: learnings answer <job id> <answer file>")
+        raw = Path(rest[1]).read_bytes()
+        text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig")
+        try:
+            store.answer(rest[0], text)
+        except (KeyError, ValueError) as e:
+            raise SystemExit(f"not applied: {e.args[0]}")
+        attempts, ideas = store.backlog()
+        print(f"applied {rest[0]} | backlog {len(attempts)} attempts to link, {len(ideas)} ideas to conclude")
     elif op in ("rebuild", "update"):
         _thinking_store(run, args)
         store = run.learnings
@@ -303,23 +321,40 @@ def cmd_backends(args) -> None:
 
 
 def cmd_init(args) -> None:
-    from groundhog.templates import TASK, write_data
-
     target = Path(args.dir)
     task_file = target / "task.py"
     if task_file.exists():
         raise SystemExit(f"{task_file} exists; not overwritten")
     target.mkdir(parents=True, exist_ok=True)
-    task_file.write_text(TASK.replace("{name}", target.resolve().name), encoding="utf-8")
-    write_data(target / "data")
-    print(f"wrote {task_file} and {target / 'data'}")
-    print("next:")
+    starter = (Path(__file__).parent / "templates" / "task.py").read_text(encoding="utf-8")
+    task_file.write_text(starter.replace("{name}", target.resolve().name), encoding="utf-8")
+    print(f"wrote {task_file}: MNIST with 50 labeled images")
+    print("It needs numpy and scikit-learn, and it downloads MNIST (15 MB) on first use.")
+    print("next, with the agent you already use: tell it to run `groundhog guide setup`")
+    print("next, with the agent loop:")
     if target != Path("."):
         print(f"  cd {target}")
     print("  groundhog backends --check     # which agent CLIs work here")
     print("  groundhog stage val            # rank attempts on the val stage")
     print("  groundhog loop 3               # three agent attempts")
     print("  groundhog status")
+
+
+GUIDES = {
+    "setup": "set up a task: look at the machine, ask the user, write task.py, check it",
+    "iterate": "make attempts by hand: new, measure, note, commit",
+    "learnings": "build the idea graph with a sub-agent, when no backend is there",
+    "loop": "run the agent loop: start small, read it, scale it",
+}
+
+
+def cmd_guide(args) -> None:
+    if args.topic:
+        safe_print((Path(__file__).parent / "guides" / f"{args.topic}.md").read_text(encoding="utf-8"))
+        return
+    print("Short how-to texts, for you or your agent:")
+    for name, about in GUIDES.items():
+        print(f"  groundhog guide {name:<10} {about}")
 
 
 def _backend_args(s) -> None:
@@ -338,6 +373,9 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("init", help="write a starter task.py")
     s.add_argument("dir", nargs="?", default=".")
     s.set_defaults(fn=cmd_init, no_run=True)
+    s = sub.add_parser("guide", help="a short how-to, for you or your agent")
+    s.add_argument("topic", nargs="?", choices=list(GUIDES))
+    s.set_defaults(fn=cmd_guide, no_run=True)
     s = sub.add_parser("backends", help="the agent CLIs found on this machine")
     s.add_argument("--check", action="store_true", help="send each installed backend a test prompt")
     s.set_defaults(fn=cmd_backends, no_run=True)
@@ -363,9 +401,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--stage")
     s.set_defaults(fn=cmd_trunks)
     s = sub.add_parser("learnings", help="the idea graph: list | show <key> | search <words> | "
-                                         "anchor <name> <text> | promote <idea> | update | rebuild [--full]")
+                                         "anchor <name> <text> | promote <idea> | update | rebuild [--full] | "
+                                         "job | answer <job id> <file>")
     s.add_argument("op", nargs="?", default="list",
-                   choices=["list", "show", "search", "anchor", "promote", "update", "rebuild"])
+                   choices=["list", "show", "search", "anchor", "promote", "update", "rebuild", "job", "answer"])
     s.add_argument("args", nargs="*")
     s.add_argument("--full", action="store_true", help="rebuild: link every attempt again, too")
     _backend_args(s)

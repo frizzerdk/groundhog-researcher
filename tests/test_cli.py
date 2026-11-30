@@ -26,12 +26,28 @@ def test_held_attempt_is_listed_and_closes_once_it_passes_the_gates(task_file, r
     assert run.open_workspaces() == []
 
 
-def test_init_writes_a_task_that_loads_and_scores_its_seed(tmp_path, capsys):
+def test_init_writes_the_starter_and_keeps_an_existing_task(tmp_path, capsys):
     target = tmp_path / "starter"
     main(["init", str(target)])
     assert "groundhog loop 3" in capsys.readouterr().out
+    source = (target / "task.py").read_text(encoding="utf-8")
+    assert 'name="starter"' in source
+    compile(source, "task.py", "exec")
     with pytest.raises(SystemExit, match="exists; not overwritten"):
         main(["init", str(target)])
+
+
+def test_starter_task_loads_and_scores_its_seed(tmp_path, capsys):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("sklearn")
+    target = tmp_path / "starter"
+    main(["init", str(target)])
+    rng = np.random.RandomState(0)
+    (target / "data").mkdir()
+    for name, n in (("train", 50), ("val", 40), ("test", 40)):
+        np.savez_compressed(target / "data" / f"{name}.npz", X=rng.rand(n, 784).astype(np.float32),
+                            y=np.arange(n) % 10)
+    capsys.readouterr()
     task = ["--task", str(target / "task.py")]
     main([*task, "stage", "val"])
     main([*task, "attempt", "new", "--producer", "test"])
@@ -113,3 +129,41 @@ def test_loop_budget_caps_each_session(task_file, run, monkeypatch):
     ghg(task_file, run, "loop", "1", "--budget", "2.5")
     [agent] = agents_made
     assert agent.specs and all(s.budget_usd == 2.5 for s in agent.specs)
+
+
+def test_guide_lists_the_topics_and_prints_one(capsys):
+    main(["guide"])
+    out = capsys.readouterr().out
+    assert all(f"groundhog guide {t}" in out for t in ("setup", "iterate", "learnings", "loop"))
+    main(["guide", "iterate"])
+    assert "groundhog attempt commit" in capsys.readouterr().out
+
+
+def test_learnings_jobs_from_the_command_line(task_file, run, tmp_path, capsys):
+    ws = run.start(producer="manual")
+    (ws.path / "solution.py").write_text("VALUE = 0.7\n", encoding="utf-8")
+    (ws.path / CORE_DIRECTION).write_text("a constant\n", encoding="utf-8")
+    ws.commit(name="a constant")
+    ghg(task_file, run, "status")
+    assert "groundhog guide learnings" in capsys.readouterr().out
+    ghg(task_file, run, "learnings", "job")
+    out = capsys.readouterr().out
+    job = out.splitlines()[0].split()[1]
+    assert job.startswith("link:") and "## The attempt" in out
+    answer = tmp_path / "answer.json"
+    answer.write_text("not json", encoding="utf-8")
+    with pytest.raises(SystemExit, match="not applied"):
+        ghg(task_file, run, "learnings", "answer", job, str(answer))
+    answer.write_text('{"links": [{"idea": "new", "name": "constant value", "text": "a fixed VALUE", '
+                      '"did": "set 0.7", "result": "val 0.7", "thought": "", "cites": []}]}', encoding="utf-16")
+    ghg(task_file, run, "learnings", "answer", job, str(answer))
+    assert "backlog 0 attempts to link, 1 ideas to conclude" in capsys.readouterr().out
+    ghg(task_file, run, "learnings", "job")
+    job = capsys.readouterr().out.splitlines()[0].split()[1]
+    answer.write_text('{"learning": "One attempt, val 0.7 (#1).", "verdict": "open"}', encoding="utf-8")
+    ghg(task_file, run, "learnings", "answer", job, str(answer))
+    capsys.readouterr()
+    ghg(task_file, run, "learnings", "job")
+    assert capsys.readouterr().out.strip() == "no jobs"
+    ghg(task_file, run, "learnings")
+    assert "constant value" in capsys.readouterr().out
