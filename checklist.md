@@ -10,6 +10,8 @@ Tests do not catch these. Check each one before a tag.
 - [ ] `groundhog backends --check`: every installed backend answers.
 - [ ] One live loop with a cheap model, from an empty run dir: `groundhog init t && cd t && groundhog stage val && groundhog loop 3`.
 - [ ] If `strategies/`, `agents/`, `loop.py` or `core/run.py` changed: one MNIST loop (`examples/mnist`).
+- [ ] If `core/sync.py` or `core/githistory.py` changed: `groundhog sync` between two PCs through a real remote, then `groundhog eval unranked` on the second one.
+- [ ] If a guide changed: an agent that has only `groundhog guide` sets up a task and makes three attempts from an empty folder.
 
 ## Text that must match the code
 
@@ -19,6 +21,7 @@ Tests do not catch these. Check each one before a tag.
 - [ ] `docs/sandboxing.md`: the per-backend table matches each backend's `command()`.
 - [ ] `CLAUDE.md`: commands, architecture and gotchas are current.
 - [ ] `groundhog init` next steps name commands that exist.
+- [ ] `src/groundhog/guides/*.md`: every command in a guide exists and takes those arguments.
 - [ ] Each example's docstring matches its arguments.
 
 ## Version and release

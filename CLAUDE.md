@@ -20,13 +20,15 @@ uv run --extra dev pytest tests/test_cli_agents.py     # Copilot, Codex, Antigra
 uv run --extra dev pytest tests/test_claude_code.py    # Claude Code backend
 
 # CLI (from source: uv run groundhog ...)
-groundhog init my_task              # starter task.py + data
+groundhog init my_task              # the starter task (MNIST with 50 labeled images)
+groundhog guide [setup|iterate|learnings|loop|sync]   # how-to texts for a user's own agent
 groundhog backends [--check]        # agent CLIs found; --check sends each a test prompt (costs calls)
 groundhog loop N [--backend B] [--model M] [--parallel K] [--budget USD]
 groundhog status | attempts | show REF [FILE] | best | trunks
 groundhog eval TARGET [--through STAGE] [--final]
 groundhog stage [STAGE]             # show or raise the working stage
-groundhog learnings [list|show|search|anchor|promote|update|rebuild]
+groundhog learnings [list|show|search|anchor|promote|update|rebuild|job|answer]
+groundhog remote [URL] | sync [--no-sealed]   # the record through a git remote
 groundhog attempt new|open|eval|note|direction-change|commit|close|resume|abort
 
 # Live MNIST run (NOT a pytest test: costs money and time; run on request)
@@ -74,7 +76,9 @@ task.py -> Run (core/run.py) -> loop (loop.py) -> AgentAttempt (strategies/agent
 
 ### `core/`
 
-`run.py` (the `Run`, `Workspace`, working stage, gates at commit), `githistory.py` (attempts as git commits), `evaluate.py` + `evalworker.py` (the ladder, in a subprocess by default), `measurements.py`, `views.py` (ranking, families, trunks), `learnings.py` (`IdeaGraph`), `tools.py` (the agent tools: eval, note, attempts, show, learnings, direction-change), `util.py` (process trees, memory caps).
+`run.py` (the `Run`, `Workspace`, working stage, gates at commit), `githistory.py` (attempts as git commits), `evaluate.py` + `evalworker.py` (the ladder, in a subprocess by default), `measurements.py`, `views.py` (ranking, families, trunks), `learnings.py` (`IdeaGraph`), `tools.py` (the agent tools: eval, note, attempts, show, learnings, direction-change), `sync.py` (the record through a git remote), `util.py` (process trees, memory caps).
+
+`guides/*.md` are the texts `groundhog guide` prints; `templates/task.py` is the starter task `groundhog init` writes. Both ship in the wheel.
 
 ### `agents/`
 
