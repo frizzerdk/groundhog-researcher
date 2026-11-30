@@ -58,6 +58,10 @@ def cmd_status(run: Run, args) -> None:
         print("\nopen workspaces:")
         for ws in open_ws:
             print(f"  {ws.label} | {ws.producer} | parent {ws.parent[:10] if ws.parent else '-'} | {ws.path}")
+    pcs = sorted({m.machine.get("host", "?") for m in run.store.all()})
+    if len(pcs) > 1:
+        print(f"\nreadings come from {len(pcs)} PCs ({', '.join(pcs)}): times and hardware differ. "
+              f"`groundhog eval N` measures an attempt on this PC.")
     backlog = getattr(run.learnings, "backlog", None)
     if backlog is not None:
         attempts, ideas = backlog()
@@ -192,6 +196,27 @@ def cmd_stage(run: Run, args) -> None:
         except ValueError as e:
             raise SystemExit(str(e))
     print(f"working stage: {run.working_stage}")
+
+
+def cmd_remote(run: Run, args) -> None:
+    from groundhog.core.sync import Sync
+
+    url = Sync(run).remote(args.url)
+    print(f"record remote: {url}" if url else "no record remote; set one with `groundhog remote <url>`")
+
+
+def cmd_sync(run: Run, args) -> None:
+    from groundhog.core.sync import Sync, SyncError
+
+    try:
+        r = Sync(run).sync(sealed=not args.no_sealed)
+    except SyncError as e:
+        raise SystemExit(f"not synced: {e}")
+    print(f"synced | attempts: {r['fetched']} new here, {r['pushed']} sent | "
+          f"{r['measurements']} new measurements, {r['events']} new learnings events")
+    if r["stage"]:
+        print(f"working stage raised to {r['stage']}, as on the remote")
+    print(f"{sum(1 for _ in run.history)} attempts in the record")
 
 
 def cmd_new(run: Run, args) -> None:
@@ -413,6 +438,13 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("stage", help="show or raise the working stage")
     s.add_argument("stage", nargs="?")
     s.set_defaults(fn=cmd_stage)
+
+    s = sub.add_parser("remote", help="show or set the git remote of the run's record")
+    s.add_argument("url", nargs="?")
+    s.set_defaults(fn=cmd_remote)
+    s = sub.add_parser("sync", help="fetch the record from the remote, merge, push")
+    s.add_argument("--no-sealed", action="store_true", help="leave the test readings out")
+    s.set_defaults(fn=cmd_sync)
 
     a = sub.add_parser("attempt", help="manual attempt steps").add_subparsers(dest="sub", required=True)
     s = a.add_parser("new", help="start an attempt")

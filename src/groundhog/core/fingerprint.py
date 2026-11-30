@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.metadata
 import inspect
 import json
+import os
 import platform
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -128,5 +132,27 @@ def protocol_for(stage: Stage, data: Data) -> tuple[Protocol, dict]:
     return proto, {"libs": versions, "settings": dict(stage.settings), "split": stage.split}
 
 
+@functools.lru_cache(maxsize=1)
+def _hardware() -> dict:
+    cpu = platform.processor()
+    info = Path("/proc/cpuinfo")
+    if info.exists():
+        names = [line.split(":", 1)[1].strip() for line in info.read_text(errors="replace").splitlines()
+                 if line.startswith("model name")]
+        cpu = names[0] if names else cpu
+    gpu = ""
+    if shutil.which("nvidia-smi"):
+        try:
+            gpu = ", ".join(subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                                           capture_output=True, text=True, timeout=10).stdout.split("\n")).strip(", ")
+        except (OSError, subprocess.SubprocessError):
+            gpu = ""
+    out = {"host": platform.node(), "os": sys.platform, "machine": platform.machine(),
+           "cpu": cpu, "cores": str(os.cpu_count() or 0), "gpu": gpu}
+    out["id"] = _h(canonical(out))[:8]
+    return out
+
+
 def machine() -> dict:
-    return {"host": platform.node(), "os": sys.platform, "machine": platform.machine()}
+    """The hardware a measurement was taken on. `id` is the same on every run of one PC."""
+    return dict(_hardware())

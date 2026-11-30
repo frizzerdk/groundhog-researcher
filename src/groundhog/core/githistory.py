@@ -2,7 +2,9 @@
 
 An attempt is a commit in a bare repository; its git parent is the attempt it
 built on. `refs/attempts/<seq>` keeps every attempt reachable and gives it a
-display number; trunks and best stay derived. Workspaces are plain directories
+display number; trunks and best stay derived. An attempt that came from another
+PC (core/sync.py) is at `refs/attempts/<pc>/<seq>`, so two attempts can have the
+same number; the id tells them apart. Workspaces are plain directories
 with no `.git`, so nothing inside a workspace can touch the record. Commits are
 built with plumbing (hash-object, a private index, write-tree, commit-tree).
 
@@ -164,11 +166,11 @@ class GitHistory(AttemptHistory):
 
     def _refs(self) -> list[tuple[int, str]]:
         out = self._git("for-each-ref", "--format=%(refname) %(objectname)", "refs/attempts/").decode()
-        refs = []
+        local, synced = {}, {}
         for line in out.splitlines():
             name, sha = line.split()
-            refs.append((int(name.rsplit("/", 1)[1]), sha))
-        return sorted(refs)
+            (local if name.count("/") == 2 else synced)[sha] = int(name.rsplit("/", 1)[1])
+        return sorted((seq, sha) for sha, seq in {**synced, **local}.items())
 
     def _max_seq(self) -> int:
         refs = self._refs()
@@ -222,9 +224,12 @@ class GitHistory(AttemptHistory):
         attempts = list(self)
         if ref.lstrip("#").isdigit():
             seq = int(ref.lstrip("#"))
-            for a in attempts:
-                if a.seq == seq:
-                    return a
+            numbered = [a for a in attempts if a.seq == seq]
+            if len(numbered) == 1:
+                return numbered[0]
+            if numbered:
+                raise KeyError(f"#{seq} is {len(numbered)} attempts, made on different PCs; "
+                               f"use an id: {', '.join(a.id[:10] for a in numbered)}")
             if ref.startswith("#"):
                 raise KeyError(f"no attempt #{seq}")
         hits = [a for a in attempts if a.id.startswith(ref)]
