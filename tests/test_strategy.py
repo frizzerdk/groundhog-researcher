@@ -140,6 +140,15 @@ def test_failed_agent_result_holds_the_attempt_open(run, toolkit):
     assert len(run.history) == 0
 
 
+def test_held_attempt_records_the_backend_that_owns_its_session(run, monkeypatch):
+    from groundhog import agents
+    monkeypatch.setitem(agents.BACKENDS, "fake", (FakeAgent.__module__, "FakeAgent", "fake"))
+    out = AgentAttempt(mode="fresh", rounds=1, model="m-1")(kit(run, ok=False))
+    meta = run.workspace(out["held"]).state["meta"]
+    assert meta["backend"] == "fake" and meta["model"] == "m-1"
+    assert agents.backend_name(object()) is None
+
+
 def test_agent_exception_holds_the_attempt_open(run, toolkit):
     toolkit = kit(run, error=RuntimeError("socket gone"))
     out = AgentAttempt(mode="fresh", rounds=1)(toolkit)

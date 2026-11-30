@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional, Union
 
+from groundhog.agents import backend_name
 from groundhog.base.agent import AgentEvent, AgentResult, AgentSpec
 from groundhog.base.history import DONE, FAILED, Attempt
 from groundhog.base.learnings import GraphLearnings
@@ -242,7 +243,8 @@ class AgentAttempt(Strategy):
         goal = self.goal(toolkit.run, ws, self.job(toolkit.run, ws, prior, other, refs, cfg), cfg)
         ws.log.log("user", {"text": goal})
         session = str(uuid.uuid4())
-        ws.set_meta(session_id=session)
+        ws.set_meta(session_id=session, backend=backend_name(toolkit.agent),
+                    model=cfg.model or getattr(toolkit.agent, "model", None))
         result = toolkit.agent.run(self.spec(toolkit, ws, goal, refs, cfg, session_id=session))
         if result.session_id and result.session_id != session:
             ws.set_meta(session_id=result.session_id)

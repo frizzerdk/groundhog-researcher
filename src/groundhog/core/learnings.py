@@ -450,8 +450,6 @@ class IdeaGraph(GraphLearnings):
             kind, p = e.get("kind"), e.get("payload") or {}
             if kind == "note":
                 notes.append(f"- note: {p.get('text', '')}")
-            elif kind == "ledger":
-                notes.append(f"- {p.get('kind', 'note')}: {p.get('text', '')}")
             elif kind == "draft_eval":
                 parts = []
                 for s in p.get("stages", []):
@@ -465,13 +463,6 @@ class IdeaGraph(GraphLearnings):
                 notes.append(f"- final name: {p['text'][:300]}")
             elif kind in ("error", "held"):
                 notes.append(f"- {kind}: {str(p)[:300]}")
-        try:
-            for line in run.history.read(a.id, f"{RECORD_DIR}/ledger.jsonl").decode("utf-8").splitlines():
-                if line.strip():
-                    e = json.loads(line)
-                    notes.append(f"- {e.get('kind')}: {e.get('text', '')}")
-        except (FileNotFoundError, KeyError, json.JSONDecodeError):
-            pass
 
         budget = self.config.digest_chars
         out = "\n".join(head)
@@ -544,7 +535,7 @@ class IdeaGraph(GraphLearnings):
         ids = list(dict.fromkeys(l["attempt"] for l in links))
         rows = [st.attempts.get(i, {}) for i in ids]
         scored = [(scores[i].score, st.attempts.get(i, {}).get("seq")) for i in ids if i in scores]
-        deltas = [scores[i].score - scores[r["parent"]].score for i, r in zip(ids, rows)
+        deltas = [scores[i].score - scores[r["parent"]].score for i, r in zip(ids, rows, strict=True)
                   if i in scores and r.get("parent") in scores
                   and _scalar(scores[i].score, scores[r["parent"]].score)]
         counts: dict[str, Any] = {"links": len(links), "attempts": len(ids),

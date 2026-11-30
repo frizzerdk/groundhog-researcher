@@ -152,10 +152,28 @@ def test_steering_sees_sealed_when_visibility_allows(tmp_path, task):
     assert a.id in run.views().scores("test")
 
 
-def test_raise_working_stage_lifts_the_cap(run):
+def test_test_stage_cannot_be_the_working_stage(tmp_path, task):
+    with pytest.raises(ValueError, match="test split"):
+        Run(task, tmp_path / "r", working_stage="test")
+    assert not (tmp_path / "r" / ".groundhog" / "run.json").exists()
+
+
+def test_raise_to_test_stage_refused(run):
+    with pytest.raises(ValueError, match="test split"):
+        run.raise_working_stage("test")
+    assert run.working_stage == "val"
+    assert Run(run.task, run.path).working_stage == "val"
+
+
+def test_test_stage_is_working_stage_when_steering_sees_sealed(tmp_path, task):
+    from groundhog.core.evaluate import InProcessRunner
+    from groundhog.core.run import Visibility
+    sees = Visibility(steering_sees_sealed=True)
+    run = Run(task, tmp_path / "r", working_stage="val", runner=InProcessRunner(), visibility=sees)
     a = make_attempt(run, value=0.5)
     run.raise_working_stage("test")
     assert [m.stage for m in run.measure(a.id, stages=["test"])] == ["test"]
+    assert Run(task, tmp_path / "s", working_stage="test", visibility=sees).working_stage == "test"
 
 
 def test_learnings_refuse_sealed_measurement_ids(run):

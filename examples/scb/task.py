@@ -277,6 +277,7 @@ def calibrate(k: int, resume: Path | None = None) -> None:
 def main(argv: list[str]) -> None:
     from groundhog.core.run import Run
     from groundhog.core.tools import ranking_text
+    from groundhog.core.util import safe_print
 
     cmd = argv[0] if argv else "status"
     resume = Path(argv[argv.index("--resume") + 1]) if "--resume" in argv else None
@@ -285,7 +286,7 @@ def main(argv: list[str]) -> None:
     if cmd == "calibrate":
         return calibrate(int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 3, resume)
     if cmd == "status":
-        print(ranking_text(Run(task, HERE), 20))
+        safe_print(ranking_text(Run(task, HERE), 20))
         return
     if cmd == "loop":
         from groundhog.agents import make_agent, make_llm

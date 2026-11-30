@@ -39,8 +39,11 @@ def load_task(path: Path, attr: str = "task") -> Task:
 def open_run(args) -> Run:
     task_path = Path(args.task or os.environ.get("GROUNDHOG_TASK") or "task.py")
     task = load_task(task_path)
-    return Run(task, Path(args.run_dir) if args.run_dir else task_path.resolve().parent,
-               working_stage=getattr(args, "working_stage", None))
+    try:
+        return Run(task, Path(args.run_dir) if args.run_dir else task_path.resolve().parent,
+                   working_stage=getattr(args, "working_stage", None))
+    except ValueError as e:
+        raise SystemExit(str(e))
 
 
 # -- commands ---------------------------------------------------------------
@@ -166,7 +169,10 @@ def cmd_learnings(run: Run, args) -> None:
 
 def cmd_stage(run: Run, args) -> None:
     if args.stage:
-        run.raise_working_stage(args.stage)
+        try:
+            run.raise_working_stage(args.stage)
+        except ValueError as e:
+            raise SystemExit(str(e))
     print(f"working stage: {run.working_stage}")
 
 
@@ -237,7 +243,12 @@ def cmd_resume(run: Run, args) -> None:
     from groundhog.strategies.agent import AgentAttempt
 
     ws = _ws(run, args.label)
-    strategy = AgentAttempt(mode=ws.state["meta"].get("mode", "refine"))
+    meta = ws.state["meta"]
+    stored = meta.get("backend")
+    args.backend = args.backend or stored
+    if not args.model and stored and args.backend == stored:
+        args.model = meta.get("model")
+    strategy = AgentAttempt(mode=meta.get("mode", "refine"))
     tiers = _thinking_store(run, args)
     out = strategy.resume(run.toolkit(agent=make_agent(args.backend, args.model), llm=tiers), ws.label,
                           {"timeout_s": args.minutes * 60})
@@ -261,9 +272,10 @@ def cmd_loop(run: Run, args) -> None:
 
     tiers = _thinking_store(run, args)
     toolkit = run.toolkit(agent=make_agent(args.backend, args.model), llm=tiers)
-    strategies = [(AgentAttempt(mode="refine"), 3), (AgentAttempt(mode="fresh"), 1),
-                  (AgentAttempt(mode="cross"), 1)]
-    loop(run, toolkit, strategies, args.n, seed_strategy=AgentAttempt(mode="fresh"),
+    cap = {} if args.budget is None else {"budget_usd": args.budget}
+    strategies = [(AgentAttempt(mode="refine", **cap), 3), (AgentAttempt(mode="fresh", **cap), 1),
+                  (AgentAttempt(mode="cross", **cap), 1)]
+    loop(run, toolkit, strategies, args.n, seed_strategy=AgentAttempt(mode="fresh", **cap),
          parallel=args.parallel, budget_usd=args.budget)
 
 

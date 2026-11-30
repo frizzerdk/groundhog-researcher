@@ -56,3 +56,60 @@ def test_backends_lists_every_backend_without_a_task_file(monkeypatch, capsys, t
     out = capsys.readouterr().out
     assert "* copilot     installed | model auto" in out and "claude      not installed" in out
     assert "antigravity not installed (agy is not on PATH)" in out
+
+
+def test_stage_refuses_a_test_split_without_a_traceback(task_file, run):
+    with pytest.raises(SystemExit) as e:
+        ghg(task_file, run, "stage", "test")
+    assert "test split" in str(e.value.code)
+    assert run.working_stage == "val"
+
+
+def fake_backend(monkeypatch, made):
+    from test_strategy import FakeAgent
+    from groundhog import agents, cli
+
+    def make_agent(name=None, model=None):
+        made.append((name, model))
+        return FakeAgent()
+    monkeypatch.setattr(agents, "make_agent", make_agent)
+    monkeypatch.setattr(cli, "_thinking_store", lambda run, args: None)
+
+
+def test_resume_defaults_to_the_backend_that_started_the_session(task_file, run, monkeypatch, capsys):
+    made = []
+    fake_backend(monkeypatch, made)
+    ws = run.start(producer="agent-fresh", meta={"mode": "fresh"})
+    (ws.path / "solution.py").write_text("VALUE = 0.7\n", encoding="utf-8")
+    (ws.path / CORE_DIRECTION).write_text("a constant\n", encoding="utf-8")
+    ws.set_meta(session_id="s-1", backend="codex", model="gpt-x")
+    ws.hold("agent: timeout")
+    ghg(task_file, run, "attempt", "resume")
+    assert made == [("codex", "gpt-x")]
+    assert "committed #1" in capsys.readouterr().out
+
+
+def test_resume_with_another_backend_drops_the_stored_model(task_file, run, monkeypatch):
+    made = []
+    fake_backend(monkeypatch, made)
+    ws = run.start(producer="agent-fresh", meta={"mode": "fresh"})
+    ws.set_meta(session_id="s-1", backend="codex", model="gpt-x")
+    ws.hold("agent: timeout")
+    ghg(task_file, run, "attempt", "resume", "--backend", "claude")
+    assert made == [("claude", None)]
+
+
+def test_loop_budget_caps_each_session(task_file, run, monkeypatch):
+    from groundhog import agents
+    made = []
+    fake_backend(monkeypatch, made)
+    agents_made = []
+    real = agents.make_agent
+
+    def keep(name=None, model=None):
+        agents_made.append(real(name, model))
+        return agents_made[-1]
+    monkeypatch.setattr(agents, "make_agent", keep)
+    ghg(task_file, run, "loop", "1", "--budget", "2.5")
+    [agent] = agents_made
+    assert agent.specs and all(s.budget_usd == 2.5 for s in agent.specs)

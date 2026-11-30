@@ -72,7 +72,7 @@ class Run:
         self.settings = RunSettings(
             working_stage=working_stage or stored.get("working_stage") or task.stages[0].name,
             seed=seed, visibility=visibility or Visibility(), commit_measure=commit_measure)
-        task.stage(self.settings.working_stage)
+        self._check_working(self.settings.working_stage)
         if working_stage and working_stage != stored.get("working_stage"):
             self._store()
         self.history = history or GitHistory(self.root, self.settings.max_git_bytes)
@@ -88,9 +88,14 @@ class Run:
 
     def raise_working_stage(self, stage: str) -> None:
         """A driver action: iterate on a more expensive stage from now on."""
-        self.task.stage(stage)
+        self._check_working(stage)
         self.settings.working_stage = stage
         self._store()
+
+    def _check_working(self, stage: str) -> None:
+        if self.task.is_test_stage(stage) and not self.settings.visibility.steering_sees_sealed:
+            raise ValueError(f"stage {stage!r} runs on a test split, so it cannot be the working stage "
+                             f"(drafts would show test readings to the agent)")
 
     def _stored(self) -> dict:
         p = self.root / "run.json"

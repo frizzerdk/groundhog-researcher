@@ -86,21 +86,18 @@ def _files_text(files: list[str], limit: int = 40) -> str:
 
 
 def _notes(run: "Run", attempt: str) -> list[str]:
+    try:
+        raw = run.history.read(attempt, ".attempt/log.jsonl").decode("utf-8")
+    except FileNotFoundError:
+        return []
     out = []
-    for rel, kind in ((".attempt/log.jsonl", "note"), (".attempt/ledger.jsonl", None)):
+    for line in raw.splitlines():
         try:
-            raw = run.history.read(attempt, rel).decode("utf-8")
-        except FileNotFoundError:
+            e = json.loads(line)
+        except json.JSONDecodeError:
             continue
-        for line in raw.splitlines():
-            try:
-                e = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if kind is None:
-                out.append(f"{e.get('kind')}: {e.get('text', '')}")
-            elif e.get("kind") == kind:
-                out.append((e.get("payload") or {}).get("text", ""))
+        if e.get("kind") == "note":
+            out.append((e.get("payload") or {}).get("text", ""))
     return out
 
 

@@ -226,6 +226,7 @@ def main(argv: list[str]) -> None:
     from groundhog.core.evaluate import SubprocessRunner
     from groundhog.core.run import Run
     from groundhog.core.tools import ranking_text
+    from groundhog.core.util import safe_print
     from groundhog.loop import loop
     from groundhog.strategies.agent import AgentAttempt
     from groundhog.core.learnings import IdeaGraph
@@ -239,7 +240,7 @@ def main(argv: list[str]) -> None:
     path = HERE / argv[where] if where and len(argv) > where else HERE
     run = Run(task, path, working_stage="certified", runner=SubprocessRunner(memory_mb=EVAL_MB))
     if cmd == "status":
-        print(ranking_text(run, 20))
+        safe_print(ranking_text(run, 20))
         return
     if cmd == "loop":
         n = int(argv[1]) if len(argv) > 1 else 4

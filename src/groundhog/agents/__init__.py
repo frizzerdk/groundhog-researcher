@@ -52,6 +52,15 @@ def backend_class(name: Optional[str] = None):
     return getattr(import_module(module), cls)
 
 
+def backend_name(agent: Any) -> Optional[str]:
+    """The registry name of an agent backend instance, None if it is not registered."""
+    cls = type(agent)
+    for name, (module, cls_name, _) in BACKENDS.items():
+        if cls.__module__ == module and cls.__name__ == cls_name:
+            return name
+    return None
+
+
 def make_agent(name: Optional[str] = None, model: Optional[str] = None, **kw: Any):
     model = model or os.environ.get("GROUNDHOG_MODEL")
     if model:

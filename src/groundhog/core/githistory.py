@@ -135,7 +135,7 @@ class GitHistory(AttemptHistory):
                          input="\n".join(paths).encode() + b"\n", cwd=workspace).decode().split()
         with tempfile.TemporaryDirectory() as td:
             index_env = {"GIT_INDEX_FILE": str(Path(td) / "index")}
-            info = "".join(f"100644 {sha}\t{path}\n" for sha, path in zip(shas, paths))
+            info = "".join(f"100644 {sha}\t{path}\n" for sha, path in zip(shas, paths, strict=True))
             self._git("update-index", "--add", "--index-info", input=info.encode(), env=index_env)
             tree = self._git("write-tree", env=index_env).decode().strip()
         msg = f"{commit.name}\n\nproducer: {commit.producer}\nstatus: {commit.status}\n"
@@ -209,7 +209,7 @@ class GitHistory(AttemptHistory):
             todo = [(seq, sha) for seq, sha in refs if sha not in self._meta]
         if todo:
             blobs = self._batch([f"{sha}:{RECORD_DIR}/meta.json" for _, sha in todo])
-            for (seq, sha), blob in zip(todo, blobs):
+            for (seq, sha), blob in zip(todo, blobs, strict=True):
                 self._attempt_from(sha, seq, json.loads(blob) if blob else {})
         with self._lock:
             return iter([self._meta[sha] for _, sha in refs])
@@ -267,7 +267,7 @@ class GitHistory(AttemptHistory):
         dest = Path(dest)
         entries = [(sha, p) for sha, p in self._tree(attempt)
                    if include_record or not p.startswith(RECORD_DIR + "/")]
-        for (_, path), blob in zip(entries, self._batch([sha for sha, _ in entries])):
+        for (_, path), blob in zip(entries, self._batch([sha for sha, _ in entries]), strict=True):
             target = dest / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(blob or b"")
