@@ -50,6 +50,7 @@ The guides are short texts for agents, and for you:
 | `groundhog guide iterate` | Making attempts by hand: new, measure, note, commit. |
 | `groundhog guide learnings` | Building the idea graph with a sub-agent, when no backend is there. |
 | `groundhog guide loop` | Starting the agent loop, reading it, scaling it. |
+| `groundhog guide sync` | Sharing a run between PCs through a git remote. |
 
 ### With the agent loop
 
@@ -192,6 +193,32 @@ The three kinds of attempt:
 
 Every attempt is kept, good or bad. A session that stops early (timeout, crash) is held open with its files: `groundhog attempt open` lists them, and `attempt resume`, `close` or `abort` settles one.
 
+### Share a run between PCs
+
+A run goes to git as two repos. The rest stays on the PC.
+
+```
+my_task/                    TASK REPO     yours: a normal git repo
+    task.py
+    data/                                 in the task repo when it is small
+    .gitignore                            has the line .groundhog/
+    .groundhog/
+        history.git         RECORD REPO   every attempt; `groundhog sync` pushes and fetches it
+        measurements/       RECORD REPO   test readings go on their own branch
+        learnings/          RECORD REPO
+        run.json            RECORD REPO
+        work/  inflight/    THIS PC       open workspaces and sessions
+        blobs/              THIS PC       attempt files above 5 MB
+```
+
+```bash
+groundhog remote <url>          # once per PC: an empty private repo for the record
+groundhog sync                  # fetch, merge, push; safe at any time
+groundhog eval unranked         # measure, on this PC, the attempts that came from another PC
+```
+
+On a second PC: clone the task repo, then run the three commands. A reading counts in the ranking only when it was taken with the same data, evaluation code and library versions; `eval unranked` measures the rest again on this PC. Two PCs can each make an attempt 7; `groundhog show` then asks for the id. Details: `groundhog guide sync`.
+
 ### What the run learns
 
 `groundhog learnings` prints the idea graph (the run above, shortened):
@@ -212,7 +239,7 @@ Each idea links to the attempts that tried it. To steer the run, add your own id
 
 ```
 groundhog init [dir]                 write the starter task.py
-groundhog guide [setup|iterate|learnings|loop]
+groundhog guide [setup|iterate|learnings|loop|sync]
                                      a short how-to, for you or your agent
 groundhog backends [--check]         the agent CLIs found; --check sends each a test prompt
 
@@ -222,9 +249,13 @@ groundhog attempts                   every attempt
 groundhog show REF [FILE]            one attempt, or one of its files (REF is 3 or an id)
 groundhog best | trunks              the leading attempt | the improvement chains
 groundhog eval TARGET [--through STAGE] [--final]
-                                     measure an attempt, a directory or a .py file
+                                     measure an attempt, a directory or a .py file;
+                                     `eval unranked` measures what came from another PC
 groundhog stage [STAGE]              show or raise the working stage
 groundhog learnings [list|show|search|anchor|promote|update|rebuild|job|answer]
+
+groundhog remote [URL]               show or set the git remote of the run's record
+groundhog sync [--no-sealed]         fetch the record, merge, push
 
 groundhog attempt new|open|eval|note|direction-change|commit|close|resume|abort
                                      make an attempt by hand, or settle a held one

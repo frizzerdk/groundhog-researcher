@@ -32,6 +32,7 @@ def test_init_writes_the_starter_and_keeps_an_existing_task(tmp_path, capsys):
     assert "groundhog loop 3" in capsys.readouterr().out
     source = (target / "task.py").read_text(encoding="utf-8")
     assert 'name="starter"' in source
+    assert ".groundhog/" in (target / ".gitignore").read_text(encoding="utf-8").splitlines()
     compile(source, "task.py", "exec")
     with pytest.raises(SystemExit, match="exists; not overwritten"):
         main(["init", str(target)])
@@ -45,8 +46,8 @@ def test_starter_task_loads_and_scores_its_seed(tmp_path, capsys):
     rng = np.random.RandomState(0)
     (target / "data").mkdir()
     for name, n in (("train", 50), ("val", 40), ("test", 40)):
-        np.savez_compressed(target / "data" / f"{name}.npz", X=rng.rand(n, 784).astype(np.float32),
-                            y=np.arange(n) % 10)
+        np.save(target / "data" / f"{name}.npy",
+                np.column_stack([rng.randint(0, 256, (n, 784)), np.arange(n) % 10]).astype(np.uint8))
     capsys.readouterr()
     task = ["--task", str(target / "task.py")]
     main([*task, "stage", "val"])
@@ -134,7 +135,7 @@ def test_loop_budget_caps_each_session(task_file, run, monkeypatch):
 def test_guide_lists_the_topics_and_prints_one(capsys):
     main(["guide"])
     out = capsys.readouterr().out
-    assert all(f"groundhog guide {t}" in out for t in ("setup", "iterate", "learnings", "loop"))
+    assert all(f"groundhog guide {t}" in out for t in ("setup", "iterate", "learnings", "loop", "sync"))
     main(["guide", "iterate"])
     assert "groundhog attempt commit" in capsys.readouterr().out
 

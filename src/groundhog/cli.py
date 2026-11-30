@@ -47,6 +47,13 @@ def open_run(args) -> Run:
         raise SystemExit(str(e))
 
 
+def unranked(run: Run) -> list:
+    """Done attempts with no reading at the working stage that compares with a reading taken
+    here and now: they were measured on another PC, or before the task's evaluation changed."""
+    measured = {m.attempt for m in run.views().comparable(run.working_stage)}
+    return [a for a in run.history if a.ok and a.id not in measured]
+
+
 # -- commands ---------------------------------------------------------------
 
 def cmd_status(run: Run, args) -> None:
@@ -60,8 +67,12 @@ def cmd_status(run: Run, args) -> None:
             print(f"  {ws.label} | {ws.producer} | parent {ws.parent[:10] if ws.parent else '-'} | {ws.path}")
     pcs = sorted({m.machine.get("host", "?") for m in run.store.all()})
     if len(pcs) > 1:
-        print(f"\nreadings come from {len(pcs)} PCs ({', '.join(pcs)}): times and hardware differ. "
-              f"`groundhog eval N` measures an attempt on this PC.")
+        print(f"\nreadings come from {len(pcs)} PCs: {', '.join(pcs)}")
+    missing = unranked(run)
+    if missing:
+        print(f"\n{len(missing)} attempts are not in the ranking: they have no reading at stage "
+              f"{run.working_stage} that counts on this PC\n  (measured on another PC, or before the stage, "
+              f"the data or the evaluation changed).\n  to measure them here: `groundhog eval unranked`")
     backlog = getattr(run.learnings, "backlog", None)
     if backlog is not None:
         attempts, ideas = backlog()
@@ -87,6 +98,16 @@ def cmd_show(run: Run, args) -> None:
 
 
 def cmd_eval(run: Run, args) -> None:
+    if args.target == "unranked":
+        todo = unranked(run)
+        for i, a in enumerate(todo, 1):
+            ms = run.measure(a.id, through=args.through, taken_by="cli")
+            last = ms[-1]
+            score = run.task.stage(last.stage).scorer(last.values()) if last.ok else None
+            print(f"[{i}/{len(todo)}] {a.id[:10]} {a.name[:50]} | [{last.stage}] "
+                  + (f"score={score_text(score)}" if last.ok else "FAILED: " + last.errors[0][:200]), flush=True)
+        print(ranking_text(run, 10) if todo else "every done attempt is in the ranking")
+        return
     target = Path(args.target)
     if target.is_dir() or target.suffix == ".py":
         from groundhog.core.evaluate import run_ladder
@@ -353,6 +374,8 @@ def cmd_init(args) -> None:
     target.mkdir(parents=True, exist_ok=True)
     starter = (Path(__file__).parent / "templates" / "task.py").read_text(encoding="utf-8")
     task_file.write_text(starter.replace("{name}", target.resolve().name), encoding="utf-8")
+    if not (target / ".gitignore").exists():
+        (target / ".gitignore").write_text(".groundhog/\ndata/\n__pycache__/\n", encoding="utf-8")
     print(f"wrote {task_file}: MNIST with 50 labeled images")
     print("It needs numpy and scikit-learn, and it downloads MNIST (15 MB) on first use.")
     print("next, with the agent you already use: tell it to run `groundhog guide setup`")
@@ -370,6 +393,7 @@ GUIDES = {
     "iterate": "make attempts by hand: new, measure, note, commit",
     "learnings": "build the idea graph with a sub-agent, when no backend is there",
     "loop": "run the agent loop: start small, read it, scale it",
+    "sync": "share a run between PCs through a git remote",
 }
 
 
@@ -412,7 +436,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("ref")
     s.add_argument("file", nargs="?")
     s.set_defaults(fn=cmd_show)
-    s = sub.add_parser("eval", help="measure an attempt (#seq / id) or score a dir / .py file")
+    s = sub.add_parser("eval", help="measure an attempt (#seq / id), score a dir / .py file, or "
+                                    "`unranked`: every attempt with no reading that counts on this PC")
     s.add_argument("target")
     s.add_argument("--through", help="last stage (default: the working stage)")
     s.add_argument("--final", action="store_true",
@@ -501,10 +526,13 @@ def main(argv: Optional[list[str]] = None) -> None:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     args = parser().parse_args(argv)
-    if getattr(args, "no_run", False):
-        args.fn(args)
-    else:
-        args.fn(open_run(args), args)
+    try:
+        if getattr(args, "no_run", False):
+            args.fn(args)
+        else:
+            args.fn(open_run(args), args)
+    except KeyError as e:
+        raise SystemExit(str(e.args[0]))
 
 
 if __name__ == "__main__":

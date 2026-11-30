@@ -30,6 +30,7 @@ Ask all of these in one message. Give your recommendation with each question.
 6. **Who does the learnings?** (The run's summary of which ideas were tried and how they went.)
    - A backend from step 1. Say which one and that it costs a small amount for each attempt.
    - A sub-agent of yours: `groundhog guide learnings`. Needs no backend.
+7. **Is the run shared?** If other people or other PCs work on it: `groundhog guide sync`. It needs one empty git repo for the record.
 
 ## 3. Write the task
 

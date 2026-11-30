@@ -112,3 +112,45 @@ def test_measurements_name_their_pc(run):
     a = make_attempt(run, value=0.5)
     [m] = [m for m in run.store.for_attempt(a.id) if m.stage == "val"]
     assert m.machine["host"] and len(m.machine["id"]) == 8 and "cores" in m.machine
+
+
+def test_attempts_measured_elsewhere_are_named_and_can_be_measured_here(tmp_path, task_file, task, remote, capsys):
+    a = pc(tmp_path, task, "a", remote)
+    make_attempt(a, value=0.3)
+    Sync(a).sync()
+    for p in (a.root / "measurements" / "open").glob("*/*/*.json"):
+        p.write_text(p.read_text(encoding="utf-8").replace('"libs": "', '"libs": "other-pc-'), encoding="utf-8")
+    ghg = ["--task", str(task_file), "--run-dir", str(a.path)]
+    main([*ghg, "stage", "val"])
+    main([*ghg, "status"])
+    out = capsys.readouterr().out
+    assert "(no scored attempts at stage val)" in out and "1 attempts are not in the ranking" in out
+    main([*ghg, "eval", "unranked"])
+    assert "[1/1]" in capsys.readouterr().out
+    main([*ghg, "status"])
+    out = capsys.readouterr().out
+    assert "not in the ranking" not in out and "| 0.3 " in out
+
+
+def test_a_number_that_two_attempts_share_gives_a_clear_message(tmp_path, task_file, task, remote):
+    a, b = pc(tmp_path, task, "a", remote), pc(tmp_path, task, "b", remote)
+    make_attempt(a, value=0.3)
+    make_attempt(b, value=0.4)
+    Sync(a).sync()
+    Sync(b).sync()
+    with pytest.raises(SystemExit, match="#1 is 2 attempts, made on different PCs; use an id"):
+        main(["--task", str(task_file), "--run-dir", str(b.path), "show", "1"])
+
+
+def test_a_pc_passes_on_attempts_it_got_from_another_remote(tmp_path, task, remote):
+    a, b = pc(tmp_path, task, "a", remote), pc(tmp_path, task, "b", remote)
+    made = make_attempt(a, value=0.3)
+    Sync(a).sync()
+    Sync(b).sync()
+    second = tmp_path / "second-remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(second)], check=True)
+    Sync(b).remote(str(second))
+    assert Sync(b).sync()["pushed"] == 1
+    c = pc(tmp_path, task, "c", str(second))
+    Sync(c).sync()
+    assert record(c) == record(a) and c.history.get("1").id == made.id

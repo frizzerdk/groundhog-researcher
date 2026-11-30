@@ -48,34 +48,36 @@ The score is the accuracy on held-out images; higher is better.
 
 
 def prepare() -> None:
-    """Download MNIST once (about 15 MB) and write the three splits."""
+    """Download MNIST once (about 15 MB) and write the three splits. The files are
+    the same bytes on every PC, so readings from two PCs can be compared."""
     from sklearn.datasets import fetch_openml
     print("downloading MNIST (once) ...", file=sys.stderr)
     X, y = fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff", return_X_y=True)
-    X, y = X.astype(np.float32) / 255.0, y.astype(int)
-    train = np.concatenate([np.flatnonzero(y[:50000] == d)[:PER_DIGIT] for d in range(10)])
+    rows = np.column_stack([X.astype(np.uint8), y.astype(np.uint8)])
+    train = np.concatenate([np.flatnonzero(rows[:50000, 784] == d)[:PER_DIGIT] for d in range(10)])
     val = np.random.RandomState(0).choice(np.arange(50000, 60000), 2000, replace=False)
     DATA.mkdir(exist_ok=True)
-    np.savez_compressed(DATA / "train.npz", X=X[train], y=y[train])
-    np.savez_compressed(DATA / "val.npz", X=X[val], y=y[val])
-    np.savez_compressed(DATA / "test.npz", X=X[60000:], y=y[60000:])
+    np.save(DATA / "train.npy", rows[train])
+    np.save(DATA / "val.npy", rows[val])
+    np.save(DATA / "test.npy", rows[60000:])
 
 
-if not (DATA / "test.npz").exists():
+if not (DATA / "test.npy").exists():
     prepare()
 
 DATA_SPLITS = Data(splits=[
-    Split("train", [DATA / "train.npz"], description="5 labeled images per digit"),
-    Split("val", [DATA / "val.npz"], description="2,000 held-out images"),
-    Split("test", [DATA / "test.npz"], test=True, description="the official 10,000 test images"),
+    Split("train", [DATA / "train.npy"], description="5 labeled images per digit"),
+    Split("val", [DATA / "val.npy"], description="2,000 held-out images"),
+    Split("test", [DATA / "test.npy"], test=True, description="the official 10,000 test images"),
 ], root=DATA)
 
 # -- 3. the stages -----------------------------------------------------------
 
 
 def _load(path: Path):
-    with np.load(path) as f:
-        return f["X"], f["y"]
+    """One row per image: 784 pixel values (0-255), then the label."""
+    rows = np.load(path)
+    return rows[:, :784].astype(np.float32) / 255.0, rows[:, 784].astype(int)
 
 
 def _solution(candidate: Path):
@@ -95,7 +97,7 @@ def accuracy(candidate: Path, ctx):
         X, y = X[:n], y[:n]
     limit = float(ctx.settings["time_limit"])
     t0 = time.time()
-    predict = _solution(candidate).run(_load(DATA / "train.npz"), limit)
+    predict = _solution(candidate).run(_load(DATA / "train.npy"), limit)
     fit_s = time.time() - t0
     if fit_s > 2 * limit:
         raise StageFailed(f"run() took {fit_s:.0f} s; the limit is {limit:.0f} s")

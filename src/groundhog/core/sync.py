@@ -107,9 +107,11 @@ class Sync:
     def _push_attempts(self, there: dict) -> int:
         pc = self.pc()
         out = self.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/attempts/").decode()
-        mine = [line.split() for line in out.splitlines() if line.split()[0].count("/") == 2]
-        specs = [f"{sha}:refs/attempts/{pc}/{name.rsplit('/', 1)[1]}" for name, sha in mine
-                 if sha not in there.values()]
+        specs = []
+        for name, sha in (line.split() for line in out.splitlines()):
+            if sha not in there.values():
+                rest = name[len("refs/attempts/"):]
+                specs.append(f"{sha}:refs/attempts/{rest if '/' in rest else f'{pc}/{rest}'}")
         for i in range(0, len(specs), 200):
             self.git("push", "-q", REMOTE, *specs[i:i + 200], env=NO_PROMPT)
         return len(specs)
