@@ -171,6 +171,9 @@ def test_run_parses_stream_and_passes_goal_and_tool_docs(tmp_path):
     ((), "exit 1"),
     ((json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True}),),
      "error_during_execution"),
+    ((json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                  "result": "Failed to authenticate: OAuth session expired"}),),
+     "Failed to authenticate"),
 ])
 def test_run_failures(tmp_path, lines, expect):
     res = ClaudeCode(exe="claude-not-installed-xyz", sandbox=FakeSandbox(lines=lines, rc=1)).run(spec(tmp_path, session_id="s0"))

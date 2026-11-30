@@ -144,7 +144,7 @@ class ClaudeCode(AgentBackend):
         ok = final.get("subtype") == "success" and not final.get("is_error")
         return AgentResult(
             ok=ok, text=final.get("result", "") or "", session_id=final.get("session_id", session_id),
-            error="" if ok else str(final.get("subtype") or final.get("result")),
+            error="" if ok else str(final.get("result") or final.get("subtype")),
             cost_usd=run_cost, turns=int(final.get("num_turns") or 0),
             seconds=seconds, usage=final.get("usage") or {})
 
