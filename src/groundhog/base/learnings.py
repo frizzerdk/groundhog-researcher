@@ -40,7 +40,7 @@ class Learnings(ABC):
     def add(self, text: str, about: Optional[str] = None, cites: Sequence[str] = (), by: str = "") -> str:
         """A strategy's own learning, about an item or the run. Returns its key."""
 
-    def add_attempt(self, attempt: "Attempt") -> None:
+    def add_attempt(self, attempt: "Attempt") -> None:  # noqa: B027
         """A new attempt is committed."""
 
     def update(self) -> float:

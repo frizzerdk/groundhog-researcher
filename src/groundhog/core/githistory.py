@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -30,13 +31,10 @@ from pathlib import Path
 from typing import Iterator, Optional, Sequence
 
 from groundhog.base.history import Attempt, AttemptHistory, Commit
-from groundhog.core.util import file_lock, now_iso
+from groundhog.core.util import atomic_write, file_lock, now_iso
 
 RECORD_DIR = ".attempt"
-_IDENTITY = {
-    "GIT_AUTHOR_NAME": "groundhog", "GIT_AUTHOR_EMAIL": "groundhog@localhost",
-    "GIT_COMMITTER_NAME": "groundhog", "GIT_COMMITTER_EMAIL": "groundhog@localhost",
-}
+DEFAULT_IDENTITY = "groundhog <groundhog@localhost>"
 
 
 class GitError(RuntimeError):
@@ -67,6 +65,7 @@ class GitHistory(AttemptHistory):
         self.blob_dir = self.root / "blobs"
         self.max_git_bytes = max_git_bytes
         self._meta: dict[str, Attempt] = {}
+        self._identity: Optional[str] = None
         self._lock = threading.Lock()
         if not (self.git_dir / "HEAD").exists():
             self._init()
@@ -77,9 +76,29 @@ class GitHistory(AttemptHistory):
         for k, v in (("core.autocrlf", "false"), ("core.safecrlf", "false"), ("gc.auto", "0")):
             self._git("config", k, v)
 
+    def identity(self, value: Optional[str] = None) -> str:
+        """The author of the run's commits on this PC, as "Name <mail>". Give a value
+        to set it; "" goes back to the default. A server with a rule on the author's
+        address can need the user's own."""
+        p = self.root / "identity"
+        if value is not None:
+            self._identity = None
+            if not value:
+                p.unlink(missing_ok=True)
+            elif not re.fullmatch(r"[^<>\n]+ <[^<>\s]+>", value):
+                raise ValueError(f'identity must be "Name <mail>", not {value!r}')
+            else:
+                atomic_write(p, value + "\n")
+        if self._identity is None:
+            self._identity = p.read_text(encoding="utf-8").strip() if p.exists() else DEFAULT_IDENTITY
+        return self._identity
+
     def _git(self, *args: str, input: Optional[bytes] = None, env: Optional[dict] = None,
              cwd: Optional[Path] = None) -> bytes:
-        full_env = {**os.environ, **_IDENTITY, "GIT_DIR": str(self.git_dir), **(env or {})}
+        name, email = self.identity()[:-1].rsplit(" <", 1)
+        who = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
+               "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
+        full_env = {**os.environ, **who, "GIT_DIR": str(self.git_dir), **(env or {})}
         full_env.pop("GIT_WORK_TREE", None)
         r = subprocess.run(["git", *args], input=input, capture_output=True, env=full_env,
                            cwd=str(cwd) if cwd else None)

@@ -29,6 +29,7 @@ groundhog eval TARGET [--through STAGE] [--final]
 groundhog stage [STAGE]             # show or raise the working stage
 groundhog learnings [list|show|search|anchor|promote|update|rebuild|job|answer]
 groundhog remote [URL] | sync [--no-sealed]   # the record through a git remote
+groundhog identity [git|default|"Name <mail>"]   # the author of the run's commits on this PC
 groundhog attempt new|open|eval|note|direction-change|commit|close|resume|abort
 
 # Live MNIST run (NOT a pytest test: costs money and time; run on request)

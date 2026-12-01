@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
@@ -232,6 +233,21 @@ def cmd_remote(run: Run, args) -> None:
     print(f"record remote: {url}" if url else "no record remote; set one with `groundhog remote <url>`")
 
 
+def cmd_identity(run: Run, args) -> None:
+    value = args.who
+    if value == "git":
+        got = [subprocess.run(["git", "config", "--get", k], capture_output=True, text=True).stdout.strip()
+               for k in ("user.name", "user.email")]
+        if not all(got):
+            raise SystemExit("git has no user.name and user.email on this PC")
+        value = f"{got[0]} <{got[1]}>"
+    try:
+        who = run.history.identity("" if value == "default" else value)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    print(f"commits of this run are made as: {who}")
+
+
 def cmd_sync(run: Run, args) -> None:
     from groundhog.core.sync import Sync, SyncError
 
@@ -393,7 +409,7 @@ def cmd_init(args) -> None:
         print(f"  cd {target}")
     print("  groundhog backends --check     # which agent CLIs work here")
     print("  groundhog stage val            # rank attempts on the val stage")
-    print("  groundhog loop 3               # three agent attempts")
+    print("  groundhog loop 3               # a first attempt, then three more")
     print("  groundhog status")
 
 
@@ -475,6 +491,9 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("remote", help="show or set the git remote of the run's record")
     s.add_argument("url", nargs="?")
     s.set_defaults(fn=cmd_remote)
+    s = sub.add_parser("identity", help="show or set the author of the run's commits on this PC")
+    s.add_argument("who", nargs="?", help='"Name <mail>", `git` (this PC\'s git identity) or `default`')
+    s.set_defaults(fn=cmd_identity)
     s = sub.add_parser("sync", help="fetch the record from the remote, merge, push")
     s.add_argument("--no-sealed", action="store_true", help="leave the test readings out")
     s.set_defaults(fn=cmd_sync)

@@ -27,7 +27,7 @@ does not load, and a 0.3 `attempts/` folder is not read. Pin
 - **Loop**: weighted rotation, parallel workers, a spend limit, a memory cap
   per attempt, and every process a run starts is killed when it ends.
 - **CLI**: `init`, `guide`, `backends [--check]`, `loop`, `status`, `attempts`, `show`,
-  `best`, `trunks`, `eval`, `stage`, `learnings`, `remote`, `sync`, `attempt ...`.
+  `best`, `trunks`, `eval`, `stage`, `learnings`, `remote`, `sync`, `identity`, `attempt ...`.
 - **Your own agent can drive a run.** `groundhog guide` prints short how-to
   texts (setup, iterate, learnings, loop, sync) that an agent follows: it sets
   up the task, makes attempts by hand and does the learnings with a sub-agent

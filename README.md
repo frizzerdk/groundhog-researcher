@@ -256,6 +256,8 @@ groundhog learnings [list|show|search|anchor|promote|update|rebuild|job|answer]
 
 groundhog remote [URL]               show or set the git remote of the run's record
 groundhog sync [--no-sealed]         fetch the record, merge, push
+groundhog identity [git|default|"Name <mail>"]
+                                     the author of the run's commits on this PC
 
 groundhog attempt new|open|eval|note|direction-change|commit|close|resume|abort
                                      make an attempt by hand, or settle a held one

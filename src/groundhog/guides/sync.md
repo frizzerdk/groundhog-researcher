@@ -41,4 +41,5 @@ Then work as usual, by hand or with `groundhog loop`. Run `groundhog sync` befor
 - **The data must be the same on each PC.** Keep small data in the task repo. For large data, fetch it the same way on each PC. Different data files give readings that do not compare.
 - **Test readings are on their own branch** (`sealed`). `groundhog sync --no-sealed` leaves them at home.
 - **The learnings are merged, not rebuilt.** If two PCs worked at the same time, two ideas can describe the same thing. `groundhog learnings rebuild --full` makes the graph again from all attempts (it costs LLM calls).
+- **The commits are made as `groundhog <groundhog@localhost>`.** If the server refuses that address: `groundhog identity git` uses this PC's git name and mail, and `groundhog identity "Name <mail>"` sets one. It applies to new commits on this PC; the name is then in the record for everybody who can read the repo.
 - **Do not use plain `git push` or `git pull` on the record repo.** The attempts are not branches, so plain git moves only a part of the record.

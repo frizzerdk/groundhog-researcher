@@ -180,16 +180,5 @@ class Sync:
         if tip and self.git("rev-parse", f"{tip}^{{tree}}").decode().strip() == tree:
             return
         args = ["commit-tree", tree, "-m", f"{branch}: sync from {self.pc()}"] + (["-p", tip] if tip else [])
-        commit = self.git(*args, env=self._identity()).decode().strip()
+        commit = self.git(*args).decode().strip()
         self.git("push", "-q", REMOTE, f"{commit}:refs/heads/{branch}", env=NO_PROMPT)
-
-    def _identity(self) -> dict:
-        """The user's own git identity for the branch commits, when one is set:
-        a company server can refuse commits from an address it does not know."""
-        try:
-            name = self.git("config", "--get", "user.name").decode().strip()
-            email = self.git("config", "--get", "user.email").decode().strip()
-        except GitError:
-            return {}
-        return {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
-                "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}

@@ -154,3 +154,21 @@ def test_a_pc_passes_on_attempts_it_got_from_another_remote(tmp_path, task, remo
     c = pc(tmp_path, task, "c", str(second))
     Sync(c).sync()
     assert record(c) == record(a) and c.history.get("1").id == made.id
+
+
+def test_identity_is_groundhog_until_it_is_set(tmp_path, task, remote):
+    a = pc(tmp_path, task, "a", remote)
+    first = make_attempt(a, value=0.3)
+    assert a.history.identity("Ada Lovelace <ada@example.com>") == "Ada Lovelace <ada@example.com>"
+    second = make_attempt(a, value=0.4)
+    Sync(a).sync()
+
+    def author(rev):
+        return subprocess.run(["git", "--git-dir", str(remote), "log", "-1", "--format=%an <%ae>", rev],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    assert author(first.id) == "groundhog <groundhog@localhost>"
+    assert author(second.id) == author("record") == "Ada Lovelace <ada@example.com>"
+    with pytest.raises(ValueError):
+        a.history.identity("no mail")
+    assert a.history.identity("") == "groundhog <groundhog@localhost>"
