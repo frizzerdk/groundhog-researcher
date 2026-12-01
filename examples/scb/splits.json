@@ -1,0 +1,44 @@
+{
+ "train": [
+  "cfgpipe",
+  "circuit_eval",
+  "datagate",
+  "env_manager",
+  "eve_industry",
+  "eve_jump_planner",
+  "eve_market_tools",
+  "eve_route_planner",
+  "file_backup",
+  "file_query_tool",
+  "recli",
+  "sith"
+ ],
+ "dev": [
+  "database_migration",
+  "dynamic_config_service_api",
+  "execution_server",
+  "file_merger",
+  "l2m",
+  "log_query",
+  "meshctl",
+  "metric_transform_lang",
+  "migrate_configs",
+  "rejector",
+  "test_translator",
+  "textdrop"
+ ],
+ "test": [
+  "code_search",
+  "dag_execution",
+  "dynamic_buffer",
+  "etl_pipeline",
+  "forge",
+  "layered_config_synthesizer",
+  "mocked_http",
+  "mvvault",
+  "pwd_manager",
+  "sheeteval",
+  "trajectory_api",
+  "xjq"
+ ]
+}

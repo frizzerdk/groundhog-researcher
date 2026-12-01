@@ -1,386 +1,90 @@
-"""CopilotAgentBackend — runs GitHub Copilot CLI as a subprocess with tool access.
+"""GitHub Copilot CLI as an agent backend (`copilot --output-format json`).
 
-Copilot charges per "premium request" (fixed cost per call), not per token.
-The strategy adapts: one big explore call instead of multi-phase.
+Copilot bills AI credits: each model call costs its tokens at the model's price,
+and one credit is $0.01. The CLI reports the session's total in nano AI units
+(10^9 = 1 credit); `cost_usd` is the run's share times `usd_per_credit`. A plan
+still on the legacy billing reports premium requests instead; then `cost_usd`
+is the run's requests times `usd_per_request`.
 
-Key differences from ClaudeCodeAgentBackend:
-- Permission flags: --allow-tool/--deny-tool (not --allowedTools/--disallowedTools)
-- Permission syntax: shell(cmd:*) (not Bash(cmd:*)), write (not Write(*))
-- Output format: --output-format json (not stream-json)
-- Effort: --reasoning-effort (not --effort)
-- No --max-budget-usd (fixed cost per request)
-- Session ID from result event (can't pre-assign)
-- Event types: assistant.message, tool.execution_complete, etc.
+Copilot's file tools keep to the working directory and the `--add-dir`
+directories; its shell tool is not confined, so the read-only rule on
+`readable` is only stated in the prompt.
 """
 
-import json
-import os
-import re
-import subprocess
-import tempfile
-import time
+from __future__ import annotations
+
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Optional
 
-from groundhog.base.agent import AgentBackend, AgentResult, AgentSpec
-from groundhog.agents.tool_server import (
-    ToolServer,
-    build_tool_docs,
-    cleanup_wrappers,
-    generate_wrappers,
-)
+from groundhog.agents.cli_agent import CliAgent, RunState
+from groundhog.base.agent import AgentEvent, AgentSpec
 
 
-def _translate_permission(rule: str) -> str:
-    """Translate Claude-style permission to Copilot-style.
+@dataclass
+class Copilot(CliAgent):
+    model: Optional[str] = "auto"
+    exe: str = "copilot"
+    usd_per_credit: float = 0.01
+    usd_per_request: float = 0.04
+    name: str = "copilot"
 
-    Bash(cmd:*) → shell(cmd:*)
-    Bash(cmd)   → shell(cmd)
-    Write(*)    → write
-    Write(path) → write(path)
-    Edit(*)     → write
-    Edit(path)  → write(path)
-    Read(*)     → read
-    Read(path)  → read(path)
-    """
-    # Bash(...) → shell(...)
-    m = re.match(r'Bash\((.+)\)', rule)
-    if m:
-        return f"shell({m.group(1)})"
+    def command(self, spec: AgentSpec, tool_dir: Path, prompt: str = "") -> list[str]:
+        cmd = [self.program(), "--output-format", "json", "--allow-all-tools", "--no-ask-user",
+               "--no-custom-instructions", "--disable-builtin-mcps", "--no-auto-update",
+               "--model", spec.model or self.model or "auto"]
+        for d in spec.readable:
+            cmd += ["--add-dir", str(Path(d).resolve())]
+        if spec.effort or self.effort:
+            cmd += ["--reasoning-effort", spec.effort or self.effort]
+        if spec.session_id and spec.resume:
+            cmd += [f"--resume={spec.session_id}"]
+        elif spec.budget_usd:
+            # The CLI takes no cap under 30 credits. The cap counts the whole session, so a resumed
+            # one would start with it partly spent.
+            cmd += ["--max-ai-credits", str(max(30, round(spec.budget_usd / self.usd_per_credit)))]
+        return cmd + list(self.extra_args)
 
-    # Write/Edit(*) → write, Write/Edit(path) → write(path)
-    m = re.match(r'(?:Write|Edit)\((.+)\)', rule)
-    if m:
-        inner = m.group(1)
-        return "write" if inner == "*" else f"write({inner})"
-
-    # Read(*) → read, Read(path) → read(path)
-    m = re.match(r'Read\((.+)\)', rule)
-    if m:
-        inner = m.group(1)
-        return "read" if inner == "*" else f"read({inner})"
-
-    # Pass through unknown rules
-    return rule
-
-
-class CopilotAgentBackend(AgentBackend):
-    """Agent backend that runs the copilot CLI as a subprocess.
-
-    Tools are exposed via HTTP tool server + bash wrapper scripts.
-    Session resume via --resume=<session_id> (ID from result event).
-    """
-    cost_model = "per_request"
-
-    def __init__(self, model: str = "claude-sonnet-4.6", effort: str = "high"):
-        self.model = model
-        self.effort = effort
-
-    def run(self, spec: AgentSpec) -> AgentResult:
-        server = None
-        bin_dir = None
-        try:
-            bin_dir = Path(tempfile.mkdtemp(prefix="copilot_tools_"))
-            server = self._start_tool_server(spec)
-            port = server.port if server else None
-            if spec.tools and port is not None:
-                generate_wrappers(spec.tools, bin_dir, port)
-            env = self._build_env(spec, bin_dir, port)
-            cmd = self._build_command(spec)
-            events = self._run_subprocess(cmd, env, spec)
-            return self._parse_result(events)
-        except TimeoutError as e:
-            return AgentResult(success=False, output="", error=str(e))
-        except Exception as e:
-            return AgentResult(success=False, output="", error=str(e))
-        finally:
-            if server:
-                server.stop()
-            if bin_dir:
-                cleanup_wrappers(bin_dir)
-
-    def _start_tool_server(self, spec: AgentSpec) -> Optional[ToolServer]:
-        if not spec.tools:
-            return None
-        server = ToolServer(spec.tools)
-        server.start()
-        return server
-
-    def _build_env(self, spec: AgentSpec, bin_dir: Path, port: Optional[int]) -> dict:
-        env = os.environ.copy()
-        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-        if port is not None:
-            env["TOOL_SERVER_PORT"] = str(port)
-        # Ensure tool wrapper scripts use UTF-8 on Windows (default cp1252 crashes
-        # on unicode characters like em dashes or degree symbols in output)
-        if os.name == "nt":
-            env.setdefault("PYTHONIOENCODING", "utf-8")
-        env.update(spec.env)
-        return env
-
-    def _build_prompt(self, spec: AgentSpec) -> str:
-        """Augment goal with tool documentation."""
-        docs = build_tool_docs(spec.tools)
-        if docs:
-            return spec.goal + "\n\n" + docs
-        return spec.goal
-
-    # Copilot builtin tools that the agent may need
-    BUILTIN_TOOLS = [
-        "view", "edit", "create", "glob", "grep", "powershell",
-        "report_intent", "task_complete",
-    ]
-
-    def _build_command(self, spec: AgentSpec) -> list:
-        model = spec.model or self.model
-        effort = spec.effort or self.effort
-        prompt = self._build_prompt(spec)
-
-        cmd = [
-            "copilot", "-p", prompt,
-            "--output-format", "json",
-            "--model", model,
-            "--reasoning-effort", effort,
-            "--autopilot",
-        ]
-
-        if spec.session_id:
-            cmd += ["--resume", spec.session_id]
-
-        # Whitelist available tools: copilot builtins + tool-server wrappers.
-        # This controls what tools the model can SEE.
-        available = list(self.BUILTIN_TOOLS)
-        for tool in spec.tools:
-            available.append(tool.name)
-        cmd += ["--available-tools", ",".join(available)]
-
-        # --allow-all-tools is required for non-interactive (pipe/json) mode.
-        # Individual --allow-tool flags only suppress the confirmation prompt
-        # in interactive mode; in pipe mode tools silently don't execute.
-        cmd.append("--allow-all-tools")
-
-        # Deny rules for specific files (e.g. solution.py during explore phase).
-        # Only translate path-specific denies — blanket denies like Write(*)
-        # would block all writes since copilot doesn't support "deny broad,
-        # allow specific" patterns.
-        for rule in spec.denied_tools:
-            translated = _translate_permission(rule)
-            # Skip blanket denies — they'd override --allow-all-tools
-            if translated in ("write", "read", "shell"):
-                continue
-            cmd += ["--deny-tool", translated]
-
-        return cmd
-
-    def _run_subprocess(self, cmd: list, env: dict, spec: AgentSpec) -> List[dict]:
-        """Run subprocess with JSON output, writing events live to workspace."""
-        jsonl_path = spec.workspace_path / "agent_steps.jsonl"
-        summary_path = spec.workspace_path / "agent_summary.jsonl"
-        deadline = time.monotonic() + spec.timeout if spec.timeout else None
-
-        # encoding="utf-8" + errors="replace" prevents the default cp1252
-        # locale on Windows from blowing up on non-cp1252 bytes in copilot's
-        # JSON stream (observed: 0x90 in position 993 → UnicodeDecodeError).
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=None,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=str(spec.workspace_path),
-            env=env,
-        )
-
-        events = []
-        try:
-            with open(jsonl_path, "a", encoding="utf-8") as raw_file, \
-                 open(summary_path, "a", encoding="utf-8") as summary_file:
-                # Don't write initial prompt — copilot emits user.message with it
-
-                for line in proc.stdout:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-
-                    # Skip delta events — the full result arrives as
-                    # assistant.message / assistant.reasoning
-                    event_type = event.get("type", "")
-                    if not event_type.endswith("_delta"):
-                        events.append(event)
-                        raw_file.write(json.dumps(event) + "\n")
-                        raw_file.flush()
-
-                    for summary_line in _summarize_event(event):
-                        summary_file.write(json.dumps(summary_line) + "\n")
-                    summary_file.flush()
-
-                    if spec.on_event:
-                        try:
-                            spec.on_event(event)
-                        except Exception:
-                            pass
-
-                    if deadline and time.monotonic() > deadline:
-                        proc.kill()
-                        raise TimeoutError(f"Agent timed out after {spec.timeout}s")
-
-            proc.wait()
-        except TimeoutError:
-            raise
-        except Exception:
-            proc.kill()
-            proc.wait()
-            raise
-
-        if proc.returncode != 0 and not events:
-            raise RuntimeError(f"copilot exited with code {proc.returncode}")
-
-        return events
-
-    def _parse_result(self, events: List[dict]) -> AgentResult:
-        """Parse copilot NDJSON events into AgentResult."""
-        data = None
-        for event in reversed(events):
-            if event.get("type") == "result":
-                data = event
-                break
-
-        if data is None:
-            # Collect text from assistant.message events
-            text_parts = []
-            for event in events:
-                if event.get("type") == "assistant.message":
-                    content = event.get("data", {}).get("content", "")
-                    if content:
-                        text_parts.append(content)
-            combined = " ".join(text_parts)
-            return AgentResult(success=True, output=combined.strip(),
-                               steps=_extract_steps(events))
-
-        usage = data.get("usage", {})
-        return AgentResult(
-            success=data.get("exitCode", 0) == 0,
-            output="",  # copilot result event doesn't have output text
-            session_id=data.get("sessionId"),
-            cost=usage.get("premiumRequests", 0) * 0.0333,  # $10/300 requests
-            turns=0,  # count from events
-            duration_ms=usage.get("sessionDurationMs", 0),
-            error=None if data.get("exitCode", 0) == 0 else f"exit code {data.get('exitCode')}",
-            steps=_extract_steps(events),
-        )
-
-
-# --- Event parsing ---
-
-def _summarize_event(event: dict) -> List[dict]:
-    """Convert copilot NDJSON event to clean summary lines.
-
-    Copilot event schema (from actual CLI output):
-    - user.message:              data.content (the prompt)
-    - assistant.message:         data.content + data.toolRequests[]
-      toolRequests[]:            .name, .arguments, .toolCallId, .type
-    - tool.execution_start:      data.toolCallId, data.toolName, data.arguments
-    - tool.execution_complete:   data.toolCallId, data.result.content
-    - assistant.message_delta:   ephemeral streaming
-    - assistant.reasoning:       ephemeral thinking
-    - assistant.turn_start/end:  turn boundaries
-    - session.*:                 session management (ephemeral)
-    - result:                    sessionId, exitCode, usage{}
-    """
-    event_type = event.get("type")
-    data = event.get("data", {})
-
-    if event_type == "user.message":
-        content = data.get("content", data.get("transformedContent", ""))
-        if content:
-            return [{"role": "user", "content": content}]
-        return []
-
-    if event_type == "assistant.message":
-        lines = []
-        content = data.get("content", "")
-        if content and content.strip():
-            lines.append({"role": "assistant", "type": "text", "content": content})
-        for req in data.get("toolRequests", []):
-            lines.append({
-                "role": "assistant",
-                "type": "tool_use",
-                "tool": req.get("name", "unknown"),
-                "input": req.get("arguments", {}),
-            })
-        return lines
-
-    if event_type == "tool.execution_complete":
-        result = data.get("result", {})
-        content = result.get("content", "") if isinstance(result, dict) else str(result)
-        return [{
-            "role": "tool_result",
-            "tool_use_id": data.get("toolCallId"),
-            "content": content,
-        }]
-
-    if event_type == "result":
-        usage = event.get("usage", {})
-        return [{
-            "role": "result",
-            "session_id": event.get("sessionId"),
-            "duration_ms": usage.get("sessionDurationMs"),
-            "premium_requests": usage.get("premiumRequests"),
-        }]
-
-    # Skip ephemeral events: deltas, reasoning, session.*, turn boundaries
-    return []
-
-
-def _extract_steps(events: List[dict]) -> List[dict]:
-    """Extract compact step summaries from copilot NDJSON events."""
-    MAX_TEXT = 500
-    steps = []
-    pending_tools: Dict[str, int] = {}
-
-    for event in events:
-        event_type = event.get("type")
-        data = event.get("data", {})
-
-        if event_type == "assistant.message":
-            content = data.get("content", "")
-            if content and content.strip():
-                steps.append({
-                    "type": "text",
-                    "text": content[:MAX_TEXT] + ("..." if len(content) > MAX_TEXT else ""),
-                })
-            for req in data.get("toolRequests", []):
-                tool_input = req.get("arguments", {})
-                compact_input = {
-                    k: (v[:MAX_TEXT] + "..." if isinstance(v, str) and len(v) > MAX_TEXT else v)
-                    for k, v in tool_input.items()
-                } if isinstance(tool_input, dict) else {}
-                step = {
-                    "type": "tool_use",
-                    "tool": req.get("name", "unknown"),
-                    "input": compact_input,
-                }
-                steps.append(step)
-                req_id = req.get("toolCallId")
-                if req_id:
-                    pending_tools[req_id] = len(steps) - 1
-
-        elif event_type == "tool.execution_complete":
-            req_id = data.get("toolCallId")
-            result = data.get("result", {})
-            output = result.get("content", "") if isinstance(result, dict) else str(result)
-            truncated = (output[:MAX_TEXT] + "...") if isinstance(output, str) and len(output) > MAX_TEXT else str(output)[:MAX_TEXT]
-
-            if req_id and req_id in pending_tools:
-                idx = pending_tools.pop(req_id)
-                steps[idx]["output"] = truncated
+    def events(self, raw: dict, state: RunState) -> list[AgentEvent]:
+        t = raw.get("type", "")
+        data = raw.get("data") or {}
+        if t == "session.start":
+            state.session_id = data.get("sessionId") or state.session_id
+            return [AgentEvent("start", {"session_id": state.session_id}, raw=raw)]
+        if t == "assistant.message":
+            state.turns += 1
+            out = []
+            if data.get("content"):
+                state.text = data["content"]
+                out.append(AgentEvent("text", {"text": data["content"]}, raw=raw))
+            for c in data.get("toolRequests") or []:
+                out.append(AgentEvent("tool_call", {"id": c.get("toolCallId"), "name": c.get("name"),
+                                                     "input": c.get("arguments")}, raw=raw))
+            return out
+        if t == "tool.execution_complete":
+            result = data.get("result") or {}
+            return [AgentEvent("tool_result", {"id": data.get("toolCallId"), "error": not data.get("success"),
+                                               "text": str(result.get("content", ""))[:4000]}, raw=raw)]
+        if t == "session.usage_checkpoint":
+            state.units = float(data.get("totalNanoAiu") or state.units)
+            return []
+        if t == "result":
+            state.session_id = raw.get("sessionId") or state.session_id
+            usage = raw.get("usage") or {}
+            state.done = True
+            if raw.get("exitCode"):
+                state.error = state.error or f"exit {raw.get('exitCode')}"
+            if state.units:
+                credits = self.run_share(state.session_id, state.units) / 1e9
+                state.cost_usd = credits * self.usd_per_credit
+                state.usage = {**usage, "ai_credits": credits}
             else:
-                steps.append({"type": "tool_result", "output": truncated})
-
-    return steps
+                requests = self.run_share(state.session_id, float(usage.get("premiumRequests") or 0))
+                state.cost_usd = requests * self.usd_per_request
+                state.usage = {**usage, "premium_requests": requests}
+            return [AgentEvent("result", {"ok": not state.error, "text": state.text, "turns": state.turns,
+                                          "usage": state.usage}, cost_usd=state.cost_usd, raw=raw)]
+        if t.endswith("error"):
+            state.error = str(data.get("message") or data.get("error") or data or raw)[:2000]
+            return [AgentEvent("error", {"error": state.error}, raw=raw)]
+        return []

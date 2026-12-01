@@ -22,3 +22,9 @@ examples/*/attempts/
 examples/*/learnings*.md
 examples/*/queue.json
 examples/*/attemptlog.*
+.groundhog/
+examples/*/data/
+examples/*/.cache/
+examples/*/.runs/
+examples/*/.frozen/
+examples/scb/calibration.json

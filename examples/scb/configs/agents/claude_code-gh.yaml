@@ -1,0 +1,9 @@
+type: claude_code
+binary: claude
+permission_mode: bypassPermissions
+# The Claude Code version under test; pin it so a harness is compared on one CLI.
+version: 2.1.310
+cost_limits:
+  cost_limit: 0
+  step_limit: 100
+  net_cost_limit: 0

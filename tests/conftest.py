@@ -1,125 +1,139 @@
-"""pytest configuration for the groundhog test suite.
+"""Shared fixtures: a tiny three-stage task written to disk, and helpers to make attempts.
 
-The ``e2e_mnist_agent`` directory holds recorded attempt artifacts, including
-agent-written ``test_*.py`` files that match pytest's collection pattern but
-are not part of this suite. Exclude the whole tree from collection.
-
-Fixtures
---------
-``history_factory`` — parametrized over [folder, git]; returns a zero-arg
-callable that builds a fresh AttemptHistory of that backend in a tmp dir. The
-git parameter is skipped when ``git`` is not on PATH.
-
-``commit_attempt`` — runs the full workspace → write → commit cycle and
-returns the committed Attempt. Backend-agnostic.
-
-``attempt_without_result`` — committed done attempt with no result.json
-(the ``groundhog attempt commit`` no-``--eval`` shape).
-
-``failed_attempt_without_code`` — failed attempt lacking solution.py.
-
-``open_workspace_alongside`` — a run with committed attempts plus one
-open (in-progress) workspace; yields ``(history, committed, open_ws)``
-as a namespace.
+The task's candidate is `solution.py`, a plain Python file the stages `exec`:
+    VALUE = 0.5          the reading the val/test stages report
+    FAIL_VAL = True      val raises StageFailed with a partial reading
+    SLEEP = 3            smoke sleeps (for runner timeouts)
+Ladder: smoke (split train) -> val (split val) -> test (split test, sealed).
 """
 
-import subprocess
-from types import SimpleNamespace
+from __future__ import annotations
+
+import importlib.util
+import sys
+import uuid
+from pathlib import Path
+from typing import Optional
 
 import pytest
 
-from groundhog.base.types import EvaluationResult, StageResult
-from groundhog.histories.folder import FolderAttemptHistory
-from groundhog.utils.results import write_metadata, write_result
-from groundhog.utils.direction import write_direction
+from groundhog.core.evaluate import InProcessRunner
+from groundhog.core.run import CORE_DIRECTION, Run
 
-collect_ignore = ["e2e_mnist_agent"]
+TASK_SOURCE = '''\
+import time
+from pathlib import Path
 
+from groundhog.base.task import Data, Output, Split, Stage, StageFailed, Task
 
-def _git_available():
-    try:
-        subprocess.run(["git", "--version"], capture_output=True, check=True)
-        return True
-    except Exception:
-        return False
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "data"
 
 
-@pytest.fixture(params=["folder", "git"])
-def history_factory(request, tmp_path):
-    """Build a fresh history of the parametrized backend, rooted in tmp."""
-    if request.param == "git":
-        if not _git_available():
-            pytest.skip("git not on PATH")
-        from groundhog.histories.git import GitAttemptHistory
+def _solution(candidate):
+    ns = {}
+    exec((candidate / "solution.py").read_text(encoding="utf-8"), ns)
+    return ns
 
-        def make():
-            return GitAttemptHistory(tmp_path / "store")
-    else:
-        def make():
-            return FolderAttemptHistory(tmp_path / "store")
 
-    return make
+def _files(candidate):
+    return ",".join(sorted(p.relative_to(candidate).as_posix()
+                           for p in candidate.rglob("*") if p.is_file()))
+
+
+def smoke(candidate, ctx):
+    ns = _solution(candidate)
+    time.sleep(float(ns.get("SLEEP", 0)))
+    return {"runs": True, "files": _files(candidate)}
+
+
+def val(candidate, ctx):
+    ns = _solution(candidate)
+    if ns.get("FAIL_VAL"):
+        raise StageFailed("val refused", {"partial": 1.0})
+    n = len(ctx.split_paths()[0].read_text(encoding="utf-8").split())
+    return {"value": float(ns["VALUE"]), "n": n}
+
+
+def test(candidate, ctx):
+    ns = _solution(candidate)
+    return {"value": float(ns["VALUE"]) - 0.01}
+
+
+task = Task(
+    name="tiny",
+    context="Make VALUE large.",
+    candidate=["solution.py"],
+    data=Data(splits=[
+        Split("train", [DATA / "train.txt"]),
+        Split("val", [DATA / "val.txt"]),
+        Split("test", [DATA / "test.txt"], test=True),
+    ], root=DATA),
+    stages=[
+        Stage("smoke", smoke, split="train", scorer=lambda r: 0.0 if r.get("runs") else None),
+        Stage("val", val, split="val", outputs={"value": Output("value", "points")},
+              scorer=lambda r: r.get("value")),
+        Stage("test", test, split="test", scorer=lambda r: r.get("value")),
+    ],
+    seed_files={"solution.py": "VALUE = 0.1\\n"},
+    source=Path(__file__),
+)
+'''
+
+
+def write_task(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    data = root / "data"
+    data.mkdir(exist_ok=True)
+    (data / "train.txt").write_text("1 2 3\n", encoding="utf-8")
+    (data / "val.txt").write_text("1 2 3 4\n", encoding="utf-8")
+    (data / "test.txt").write_text("9 9\n", encoding="utf-8")
+    path = root / "task.py"
+    path.write_text(TASK_SOURCE, encoding="utf-8")
+    return path
+
+
+def load_module(path: Path, name: Optional[str] = None):
+    name = name or f"gh_test_mod_{uuid.uuid4().hex[:8]}"
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 @pytest.fixture
-def commit_attempt():
-    """Helper: workspace → write solution/result/(direction) → commit."""
-
-    def _commit(history, *, parent=None, code="def solve(): return 1",
-                direction=None, metrics=None, completed=True, success=True,
-                name=None, metadata=None):
-        ws = history.workspace(parent=parent)
-        (ws.path / "solution.py").write_text(code, encoding="utf-8")
-        if direction is not None:
-            write_direction(ws.path, direction)
-        result = EvaluationResult(
-            stages={"eval": StageResult(metrics=metrics or {"score": 1.0})},
-            completed=completed,
-        )
-        write_result(ws.path, result, metadata=metadata)
-        if name is not None:
-            ws.name = name
-        return ws.commit(success=success)
-
-    return _commit
+def task_file(tmp_path) -> Path:
+    return write_task(tmp_path / "taskdir")
 
 
 @pytest.fixture
-def attempt_without_result(history_factory):
-    """Committed done attempt with no result.json — the shape `groundhog
-    attempt commit` (no --eval) leaves: solution + metadata carrying the
-    ``no_recorded_result`` flag, nothing else."""
-    history = history_factory()
-    ws = history.workspace()
-    (ws.path / "solution.py").write_text("def solve(): return 1",
-                                         encoding="utf-8")
-    write_metadata(ws.path, {"strategy": "manual", "prior": None, "cost": 0.0,
-                             "no_recorded_result": True})
-    return ws.commit(success=True)
+def task(task_file):
+    mod = load_module(task_file)
+    yield mod.task
+    sys.modules.pop(mod.__name__, None)
 
 
 @pytest.fixture
-def failed_attempt_without_code(history_factory):
-    """Failed attempt lacking solution.py — generation crashed before any
-    code existed; only the failed result was recorded."""
-    history = history_factory()
-    ws = history.workspace()
-    result = EvaluationResult(
-        stages={"generate": StageResult(errors={"crash": "generation failed"})},
-        completed=False, failed_stage="generate")
-    write_result(ws.path, result)
-    return ws.commit(success=False)
+def run(tmp_path, task) -> Run:
+    """In-process runner: fast, used by most tests."""
+    return Run(task, tmp_path / "run", working_stage="val", runner=InProcessRunner())
 
 
 @pytest.fixture
-def open_workspace_alongside(history_factory, commit_attempt):
-    """A run mid-flight: two committed attempts plus one open (in-progress)
-    workspace parented on the latest."""
-    history = history_factory()
-    first = commit_attempt(history, metrics={"score": 0.3})
-    second = commit_attempt(history, parent=first.id, metrics={"score": 0.6})
-    ws = history.workspace(parent=second.id)
-    (ws.path / "solution.py").write_text("def solve(): return 0",
-                                         encoding="utf-8")
-    return SimpleNamespace(history=history, committed=[first, second],
-                           open_ws=ws)
+def subprocess_run(tmp_path, task) -> Run:
+    """The default SubprocessRunner, loading the task via task.source."""
+    return Run(task, tmp_path / "run", working_stage="val")
+
+
+def make_attempt(run: Run, value: float = 0.5, parent: Optional[str] = None,
+                 direction: Optional[str] = "use a constant", producer: str = "test",
+                 extra: str = "", declare: Optional[str] = None, measure: Optional[bool] = None):
+    """Start, write solution.py (+ core_direction.md), commit."""
+    ws = run.start(parent=parent, producer=producer)
+    (ws.path / "solution.py").write_text(f"VALUE = {value}\n{extra}", encoding="utf-8", newline="\n")
+    if declare:
+        ws.declare_new_direction(declare)
+    if direction is not None:
+        (ws.path / CORE_DIRECTION).write_text(direction + "\n", encoding="utf-8")
+    return ws.commit(measure=measure)
