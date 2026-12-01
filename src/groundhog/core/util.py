@@ -180,6 +180,7 @@ class ProcessScope:
         mark = self.tag.encode()
         proc = Path("/proc")
         if not proc.is_dir():
+            _kill_tagged_ps(mark)
             return
         for d in proc.iterdir():
             if not d.name.isdigit():
@@ -187,6 +188,21 @@ class ProcessScope:
             try:
                 if mark in (d / "environ").read_bytes():
                     os.kill(int(d.name), signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def _kill_tagged_ps(mark: bytes) -> None:
+    """macOS has no /proc: `ps e` prints each of the user's processes with its environment."""
+    try:
+        out = subprocess.run(["ps", "axeww", "-o", "pid=,command="], capture_output=True, timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    for line in out.splitlines():
+        pid = line.split(None, 1)[0] if mark in line else b""
+        if pid.isdigit() and int(pid) != os.getpid():
+            try:
+                os.kill(int(pid), signal.SIGKILL)
             except OSError:
                 pass
 
