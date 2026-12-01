@@ -121,8 +121,10 @@ def cmd_eval(run: Run, args) -> None:
                 shutil.copytree(target, td, dirs_exist_ok=True)
             else:
                 shutil.copyfile(target, Path(td) / run.task.candidate[0])
-            print(outcomes_text(run, run_ladder(run.task, Path(td), through=through,
-                                                seed=run.settings.seed, runner=run.runner)))
+            outcomes = run_ladder(run.task, Path(td), through=through, seed=run.settings.seed, runner=run.runner)
+        print(outcomes_text(run, outcomes))
+        if not all(o.ok for o in outcomes):
+            raise SystemExit(1)
         return
     try:
         ms = run.measure(args.target, through=args.through, steering=not args.final, taken_by="cli")
@@ -134,6 +136,8 @@ def cmd_eval(run: Run, args) -> None:
         score = stage.scorer(m.values()) if m.ok else None
         state = "sealed" if m.sealed else ("ok" if m.ok else "FAILED: " + m.errors[0][:300])
         print(f"{m.id} [{m.stage}] {state} score={score_text(score)} | {vals}")
+    if not all(m.ok for m in ms):
+        raise SystemExit(1)
 
 
 def cmd_best(run: Run, args) -> None:
@@ -190,7 +194,9 @@ def cmd_learnings(run: Run, args) -> None:
             raise SystemExit(f"not applied: {e.args[0]}")
         attempts, ideas = store.backlog()
         print(f"applied {rest[0]} | backlog {len(attempts)} attempts to link, {len(ideas)} ideas to conclude")
-    elif op in ("rebuild", "update"):
+    elif op not in ("rebuild", "update"):
+        print(store.get(" ".join([op, *rest])))
+    else:
         _thinking_store(run, args)
         store = run.learnings
         if op == "rebuild":
@@ -267,7 +273,10 @@ def _ws(run: Run, label: Optional[str]):
 
 
 def cmd_draft(run: Run, args) -> None:
-    print(outcomes_text(run, _ws(run, args.label).evaluate(args.through)))
+    outcomes = _ws(run, args.label).evaluate(args.through)
+    print(outcomes_text(run, outcomes))
+    if not all(o.ok for o in outcomes):
+        raise SystemExit(1)
 
 
 def cmd_note(run: Run, args) -> None:
@@ -450,11 +459,10 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("trunks", help="improvement chains")
     s.add_argument("--stage")
     s.set_defaults(fn=cmd_trunks)
-    s = sub.add_parser("learnings", help="the idea graph: list | show <key> | search <words> | "
+    s = sub.add_parser("learnings", help="the idea graph: list | <key> | show <key> | search <words> | "
                                          "anchor <name> <text> | promote <idea> | update | rebuild [--full] | "
                                          "job | answer <job id> <file>")
-    s.add_argument("op", nargs="?", default="list",
-                   choices=["list", "show", "search", "anchor", "promote", "update", "rebuild", "job", "answer"])
+    s.add_argument("op", nargs="?", default="list", help="one of the words above, or an idea key")
     s.add_argument("args", nargs="*")
     s.add_argument("--full", action="store_true", help="rebuild: link every attempt again, too")
     _backend_args(s)

@@ -14,8 +14,12 @@ groundhog learnings job > job.txt          # the next open job; prints "no jobs"
 groundhog learnings answer JOB_ID answer.json
 ```
 
-Repeat until there are no jobs. The first line of `job.txt` is `job <JOB_ID>`.
+Repeat until there are no jobs. The first line of `job.txt` is `job <JOB_ID>`, for example
+`job link:3f2a9c...` or `job conclude:I-80154c`. The id includes the word before the colon; copy it whole.
 An answer that is not the JSON the job asks for is refused, and nothing changes.
+
+Each new attempt gives one link job, then one conclude job for each idea it used
+(also ideas that had a conclusion before). Expect 2 to 4 jobs for each attempt.
 
 There are two kinds of job, and each job text explains its own answer format:
 
@@ -26,7 +30,7 @@ There are two kinds of job, and each job text explains its own answer format:
 
 ## Rules
 
-- **Use a sub-agent that gets only the job text.** Then the answer comes from the evidence in the job, not from what you hope.
+- **Use a sub-agent that gets only the job text.** Then the answer comes from the evidence in the job, not from what you hope. You can run the commands and hand over `job.txt`, or one sub-agent can run the whole cycle itself until "no jobs"; then tell it to read nothing but the job texts.
 - **A small, cheap model is sufficient.**
 - **The answer is the JSON only.** Nothing is invented: each statement comes from the notes and readings in the job.
 - **Reuse an idea that is in the list** when the attempt tried it. Make a new idea only for something that is not there.

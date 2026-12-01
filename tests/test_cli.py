@@ -159,6 +159,9 @@ def test_learnings_jobs_from_the_command_line(task_file, run, tmp_path, capsys):
                       '"did": "set 0.7", "result": "val 0.7", "thought": "", "cites": []}]}', encoding="utf-16")
     ghg(task_file, run, "learnings", "answer", job, str(answer))
     assert "backlog 0 attempts to link, 1 ideas to conclude" in capsys.readouterr().out
+    [idea] = run.learnings.nodes("idea")
+    ghg(task_file, run, "learnings", idea.key)
+    assert "constant value" in capsys.readouterr().out
     ghg(task_file, run, "learnings", "job")
     job = capsys.readouterr().out.splitlines()[0].split()[1]
     answer.write_text('{"learning": "One attempt, val 0.7 (#1).", "verdict": "open"}', encoding="utf-8")
@@ -168,3 +171,17 @@ def test_learnings_jobs_from_the_command_line(task_file, run, tmp_path, capsys):
     assert capsys.readouterr().out.strip() == "no jobs"
     ghg(task_file, run, "learnings")
     assert "constant value" in capsys.readouterr().out
+
+
+def test_eval_exits_with_1_when_a_stage_fails(task_file, run, tmp_path, capsys):
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "solution.py").write_text("VALUE = (\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        ghg(task_file, run, "eval", str(broken))
+    assert e.value.code == 1 and "FAILED" in capsys.readouterr().out
+    good = tmp_path / "good"
+    good.mkdir()
+    (good / "solution.py").write_text("VALUE = 0.7\n", encoding="utf-8")
+    ghg(task_file, run, "eval", str(good))
+    assert "FAILED" not in capsys.readouterr().out
