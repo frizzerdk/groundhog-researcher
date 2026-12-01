@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased) - the core rewrite
+## 0.4.0 (2026-12-01) - the core rewrite
 
 **Breaking: a new package.** Nothing of the 0.3 API remains. A 0.3 `task.py`
 does not load, and a 0.3 `attempts/` folder is not read. Pin
