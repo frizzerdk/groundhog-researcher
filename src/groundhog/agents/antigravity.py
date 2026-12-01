@@ -1,9 +1,10 @@
 """Google Antigravity CLI as an agent backend (`agy -p --output-format stream-json`).
 
 Antigravity replaced the Gemini CLI for personal Google accounts. Models carry
-their effort in the name (`gemini-4-argon-high`); `agy models` lists them, with
-the Claude models the account also has. It reports tokens and no cost, so
-`cost_usd` stays 0.
+their effort in the name (`gemini-4-hydrogen-low`); `agy models` lists them, with
+the Claude models the account also has. The list changes often, so there is no
+default here: without a model the CLI uses its own. It reports tokens and no
+cost, so `cost_usd` stays 0.
 
 A headless run cannot ask for permission, and a shell command needs one, so
 the agent runs with `--dangerously-skip-permissions`: the workspace boundary is
@@ -25,7 +26,7 @@ TEXT_STEPS = ("user_input", "agent_response")
 
 @dataclass
 class Antigravity(CliAgent):
-    model: Optional[str] = "gemini-3.8-flash-low"
+    model: Optional[str] = None
     exe: str = "agy"
     name: str = "antigravity"
     prompt_on_stdin = False

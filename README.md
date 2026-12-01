@@ -25,7 +25,7 @@ To let groundhog run agents alone (`groundhog loop`), you also need one agent CL
 | `claude` | Claude Code (`claude`) | `haiku` | USD |
 | `copilot` | GitHub Copilot CLI (`copilot`) | `auto` | AI credits, at $0.01 each |
 | `codex` | OpenAI Codex CLI (`codex`) | `gpt-6-luna` | none (tokens only) |
-| `antigravity` | Google Antigravity CLI (`agy`) | `gemini-3.8-flash-low` | none (tokens only) |
+| `antigravity` | Google Antigravity CLI (`agy`) | the CLI's default (`agy models` lists them) | none (tokens only) |
 | `opencode` | OpenCode (`opencode`) | OpenCode's own default | USD, when the provider gives it |
 
 One backend carries the whole run: the agent sessions and the learnings.
